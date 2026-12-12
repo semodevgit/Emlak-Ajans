@@ -28,7 +28,7 @@ const DEFAULT_ADMIN = DEMO
   ? { email: 'demo@demoemlak.com', password: 'demo1234' }
   : { email: process.env.ADMIN_EMAIL || 'platinemlak@gmail.com', password: process.env.ADMIN_PASSWORD || 'platinadmin' };
 
-const store = createStore({ root: ROOT, isVercel: IS_VERCEL });
+const store = createStore({ root: ROOT, isVercel: IS_VERCEL, demo: DEMO });
 /* Ziyaretçi sayfaları için kısa önbellek (uzak modda veri servisine her istekte gidilmez). */
 const CACHE_TTL = process.env.CACHE_TTL_MS !== undefined ? +process.env.CACHE_TTL_MS : store.kind === 'remote' ? 5000 : 0;
 
@@ -43,15 +43,16 @@ const checkPw = (admin, pw) => {
 
 const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
-/* Oturum imza anahtarı: SESSION_SECRET > DATA_API_KEY'den türetilen > yerel dosya */
-const SESSION_SECRET = (() => {
-  if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
-  if (process.env.DATA_API_KEY) return crypto.createHash('sha256').update('session:' + process.env.DATA_API_KEY).digest('hex');
-  if (store.readOnly) return crypto.randomBytes(32).toString('hex');
-  const p = path.join(ROOT, 'data', '.secret');
-  try { return fs.readFileSync(p, 'utf8').trim(); } catch {}
-  const s = crypto.randomBytes(32).toString('hex'); fs.writeFileSync(p, s); return s;
-})();
+/* Oturum imza anahtarı: SESSION_SECRET verilmişse o; yoksa yönetici kaydının gizli
+   tuzundan türetilir (yalnızca sunucuda durur). Şifre değişince tüm oturumlar düşer. */
+const sessionKey = admin => process.env.SESSION_SECRET
+  || crypto.createHash('sha256').update(`pe-session|${admin.salt}|${admin.hash}`).digest('hex');
+
+/* ADMIN_EMAIL / ADMIN_PASSWORD Vercel'de değiştirilirse yönetici girişi ona göre yenilenir.
+   Panelden yapılan şifre değişikliği, ortam değişkenleri değişmedikçe korunur. */
+let envFp;
+const adminEnvFp = () => envFp ??= (!DEMO && process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD)
+  ? hashPw(`${process.env.ADMIN_EMAIL}\n${process.env.ADMIN_PASSWORD}`, 'emlak-ajans-env') : '';
 
 /* ================= VERİ (önbellekli) ================= */
 let cache = null, cacheAt = 0, inflight = null;
@@ -62,13 +63,15 @@ async function loadDb() {
     if (docs[n] == null) { db[n] = n === 'admin' ? newAdmin() : clone(DEFAULTS[n]); seed[n] = db[n]; }
     else db[n] = docs[n];
   }
+  const fp = adminEnvFp();
+  if (fp && db.admin.envFp !== fp) { db.admin = { ...newAdmin(), envFp: fp }; seed.admin = db.admin; }
   if (brand.migrate(db)) Object.assign(seed, { settings: db.settings, content: db.content, posts: db.posts });
   if (Object.keys(seed).length) await store.saveDocs(seed); // ilk kurulum / tek seferlik geçiş
   return db;
 }
 async function getDb({ fresh = false } = {}) {
   if (!fresh && cache && Date.now() - cacheAt < CACHE_TTL) return cache;
-  if (!fresh && inflight) return inflight;
+  if (!fresh && inflight) return inflight.catch(() => getDb({ fresh: true })); // ortak yükleme başarısızsa kendi kimliğiyle dene
   const p = loadDb().then(db => { cache = db; cacheAt = Date.now(); return db; });
   if (!fresh) { inflight = p; p.finally(() => { if (inflight === p) inflight = null; }).catch(() => {}); }
   return p;
@@ -156,15 +159,16 @@ function getToken(req) {
   const m = (req.headers.cookie || '').split(/;\s*/).find(x => x.startsWith(COOKIE + '='));
   return m ? decodeURIComponent(m.slice(COOKIE.length + 1)) : '';
 }
-const isAdmin = (req, db) => session.verify(getToken(req), SESSION_SECRET, db.admin.hash);
+const isAdmin = (req, db) => session.verify(getToken(req), sessionKey(db.admin), db.admin.hash);
 const setCookie = (req, res, val, maxAge) => res.set('Set-Cookie', `${COOKIE}=${encodeURIComponent(val)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${req.secure ? '; Secure' : ''}`);
-const startSession = (req, res, db) => setCookie(req, res, session.issue(SESSION_SECRET, db.admin.hash, SESSION_DAYS), SESSION_DAYS * 86400);
+const startSession = (req, res, db) => setCookie(req, res, session.issue(sessionKey(db.admin), db.admin.hash, SESSION_DAYS), SESSION_DAYS * 86400);
 
 /* ================= UYGULAMA ================= */
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', IS_VERCEL ? true : 'loopback');
 app.use(express.json({ limit: IS_VERCEL ? '4mb' : '10mb' })); // Vercel istek gövdesi sınırı 4,5 MB
+app.use((req, res, next) => (store.withToken ? store.withToken(req.headers['x-vercel-oidc-token'], next) : next())); // Vercel proje kimliği → veri servisi
 app.use((req, res, next) => { res.set('X-Content-Type-Options', 'nosniff'); res.set('Referrer-Policy', 'strict-origin-when-cross-origin'); next(); });
 
 /* Yerelde statik dosyalar (Vercel'de bunları doğrudan CDN sunar) */
