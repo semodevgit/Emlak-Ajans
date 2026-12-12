@@ -65,7 +65,7 @@ async function loadDb() {
   }
   const fp = adminEnvFp();
   if (fp && db.admin.envFp !== fp) { db.admin = { ...newAdmin(), envFp: fp }; seed.admin = db.admin; }
-  if (brand.migrate(db)) Object.assign(seed, { settings: db.settings, content: db.content, posts: db.posts });
+  if (brand.migrate(db)) Object.assign(seed, { settings: db.settings, content: db.content, posts: db.posts, agents: db.agents });
   if (Object.keys(seed).length) await store.saveDocs(seed); // ilk kurulum / tek seferlik geçiş
   return db;
 }
@@ -330,7 +330,12 @@ app.put('/api/admin/brand', wrap(async (req, res) => {
   for (const k of BRAND_KEYS) if (b[k] !== undefined) settings[k] = b[k];
   settings.siteName = name;
   settings.city = String(settings.city || '').trim();
-  const next = { settings, content: clone(db.content), posts: clone(db.posts) };
+  const next = { settings, content: clone(db.content), posts: clone(db.posts), agents: clone(db.agents) };
+  // Alan adı değiştiyse, eski alan adıyla kalmış e-postalar (iletişim, danışmanlar) yenisine geçer
+  if ((b.contact || {}).email === undefined || b.contact.email === (db.settings.contact || {}).email) brand.syncEmails(next, [db.settings.domain]);
+  // Logo yazısına panelde dokunulmadıysa ve eski adı gösteriyorsa yeni adı alır
+  const oldLogo = db.settings.logo || {}, sentLogo = settings.logo || {};
+  if (sentLogo.bold === oldLogo.bold && sentLogo.rest === oldLogo.rest) { settings.logo = { ...sentLogo }; brand.syncLogo(settings, [oldName]); }
   brand.tokenize(next, [oldName, name]); // içerikte düz yazılmış eski/yeni ad → {marka}
   brand.tokenizeCity(next, oldCity); //      eksiz eski şehir adı → {sehir}
   if (settings.city !== oldCity) brand.tokenizeCity(next, settings.city);

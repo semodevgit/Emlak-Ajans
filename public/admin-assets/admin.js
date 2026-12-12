@@ -580,7 +580,11 @@ function editor(c, { intro = '', help = '', sections, get, save, after }) {
   };
   const doSave = async () => {
     const btn = $('[data-save]', c);
-    await withBtn(btn, async () => { await save(work); setDirty(false); buildLinks(); toast('Değişiklikler kaydedildi.'); });
+    await withBtn(btn, async () => {
+      // 'reload': sunucu veriyi değiştirdiyse (ör. logo yazısı yeni adı aldı) form güncel haliyle yenilenir
+      if (await save(work) === 'reload') { work = clone(get()); const y = scrollY; render(); scrollTo(0, y); }
+      setDirty(false); buildLinks(); toast('Değişiklikler kaydedildi.');
+    });
   };
   currentSave = () => doSave().catch(() => {});
   render();
@@ -1191,11 +1195,12 @@ ROUTES.marka = c => {
     save: async w => {
       const body = {}; BRAND_KEYS.forEach(k => { if (w[k] !== undefined) body[k] = w[k]; });
       const r = await api('PUT', '/api/admin/brand', body);
-      DATA.settings = { ...r.settings, theme: DATA.settings.theme }; DATA.content = r.content; DATA.posts = r.posts;
+      DATA.settings = { ...r.settings, theme: DATA.settings.theme }; DATA.content = r.content; DATA.posts = r.posts; if (r.agents) DATA.agents = r.agents;
       applyBrand(); setHead('Marka Bilgileri', ['Marka']);
       if (r.cityLeft?.length) setTimeout(() => openModal({ title: 'Şehir adı güncellendi',
         body: `<p style="font-size:14px">Eksiz geçen “${esc(r.oldCity)}” ifadeleri otomatik olarak yeni şehre çevrildi. “${esc(r.oldCity)}’de, ${esc(r.oldCity)}’nin” gibi <b>ekli</b> kullanımlar Türkçe ek uyumu bozulmasın diye değiştirilmedi. Şu bölümleri gözden geçirin:</p><ul style="font-size:14px;margin:10px 0 0 18px;list-style:disc">${r.cityLeft.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`,
         foot: '<button class="btn btn-navy btn-sm" data-x>Tamam</button>' }), 300);
+      return 'reload';
     },
     intro: 'Markanızla ilgili her şey burada. Kaydettiğinizde ad, logo, iletişim ve SEO bilgileri <b>sitenin tüm sayfalarında</b> aynı anda güncellenir.',
     help: `<b>Metinlerde marka adını elle yazmayın.</b> Sayfa metinlerinde, blog yazılarında ve SEO başlığında bunun yerine değişken kullanın; site gösterilirken otomatik doldurulur:<br>${tokenHelp()}<br><small>Kaydederken içeriklerde düz yazılmış eski marka adınız bulunursa otomatik olarak <code>{marka}</code> değişkenine çevrilir.</small>`,
