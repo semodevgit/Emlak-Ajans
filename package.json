@@ -1,0 +1,21 @@
+{
+  "name": "emlak-ajans",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Emlak Ajans – Vercel + Supabase (Emlak-Veritabani) ile çalışan emlak sitesi ve yönetici paneli",
+  "main": "app.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "seed-images": "node scripts/seed-images.js",
+    "check": "node -e \"require('./app')\""
+  },
+  "engines": {
+    "node": ">=20.12"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "multer": "^2.5.0"
+  }
+}
