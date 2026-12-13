@@ -34,7 +34,27 @@ function md(src) {
     return `<p>${inl(b)}</p>`;
   }).join('');
 }
-const img = (src, alt = '', lazy = true) => src ? `<img src="${esc(src)}" alt="${esc(alt)}" decoding="async"${lazy ? ' loading="lazy"' : ' fetchpriority="high"'}>` : '';
+/* Görsel boyutları: panel her fotoğrafı <ad>~1920 / ~1024 / ~512 olarak yükler (admin.js optimize()).
+   img() bu adlardan srcset kurar; tarayıcı ekrana yeten en küçük dosyayı indirir. Türler:
+   card  = kart ve orta kutular (en fazla 1024 px iner; telefonda 1920 hiç inmez)
+   full  = galeri / yazı kapağı (1024–1920)
+   thumb = küçük önizleme (yalnızca 512)
+   Eski (boyut sürümü olmayan) adresler olduğu gibi kullanılır. */
+const VAR_RE = /~(1920|1024|512)\.(webp|jpe?g|png)$/i;
+const vimg = (u, w) => VAR_RE.test(u || '') ? String(u).replace(VAR_RE, `~${w}.$2`) : u;
+const IMG_KIND = {
+  card: { set: [512, 1024], sizes: '(max-width: 639px) 92vw, (max-width: 959px) 46vw, (max-width: 1280px) 31vw, 300px' },
+  full: { set: [1024, 1920], sizes: '(max-width: 600px) 340px, (max-width: 959px) 100vw, 720px' },
+  thumb: { set: [512], sizes: '' }
+};
+const img = (src, alt = '', lazy = true, kind = 'card') => {
+  if (!src) return '';
+  const K = IMG_KIND[kind] || IMG_KIND.card, v = VAR_RE.test(src);
+  const set = v && K.set.length > 1 ? ` srcset="${K.set.map(w => `${esc(vimg(src, w))} ${w}w`).join(', ')}" sizes="${K.sizes}"` : '';
+  return `<img src="${esc(v ? vimg(src, K.set[0]) : src)}"${set} alt="${esc(alt)}" decoding="async"${lazy ? ' loading="lazy"' : ' fetchpriority="high"'}>`;
+};
+/* Arka plan görseli: masaüstünde 1920, ≤ 959 px ekranda 1024 (CSS: --bg / --bg-s) */
+const bgVars = u => u ? `--bg:url(${JSON.stringify(vimg(u, 1920))});--bg-s:url(${JSON.stringify(vimg(u, 1024))})` : '';
 const digits = s => String(s || '').replace(/\D/g, '');
 const telHref = p => { let d = digits(p); if (d.startsWith('90')) d = d.slice(2); if (d.startsWith('0')) d = d.slice(1); return d ? 'tel:+90' + d : '#'; };
 const waHref = p => { let d = digits(p); if (d.startsWith('0')) d = '90' + d.slice(1); else if (d.length === 10) d = '90' + d; return 'https://wa.me/' + d; };
@@ -67,7 +87,7 @@ const RECENT_KEY = 'pe_recent';
 /* ================= ORTAK PARÇALAR ================= */
 const logoHtml = (inv = false) => {
   const lg = ST.logo || {}, src = inv ? (lg.imageInverse || lg.image) : lg.image;
-  return src ? `<img class="logo-img" src="${esc(src)}" alt="${esc(ST.siteName)}">`
+  return src ? `<img class="logo-img" src="${esc(vimg(src, 512))}" alt="${esc(ST.siteName)}">`
     : `<span class="logo-box"><b>${esc(lg.bold)}</b> ${esc(lg.rest)}</span>`;
 };
 const band = (title, crumbs, extra = '', big = false) => `
@@ -199,7 +219,7 @@ PAGES.home = () => {
   return `
   <div class="wrap hero-wrap">
     <div class="hero" id="hero">
-      ${slides.map((s, i) => `<div class="slide${i ? '' : ' on'}"><div class="slide-bg" style="background-image:url('${esc(s.img)}')"></div><div class="slogan">${inl(s.text)}</div></div>`).join('')}
+      ${slides.map((s, i) => `<div class="slide${i ? '' : ' on'}"><div class="slide-bg"${i ? ` data-bg="${esc(s.img || '')}"` : ` style="${esc(bgVars(s.img))}"`}></div><div class="slogan">${inl(s.text)}</div></div>`).join('')}
       <div class="h-icons" id="hIcons">
         ${(H.tiles || []).map(t => `<a href="${esc(safeHref(t.href))}"><div class="h-icon">${ic(t.icon || 'h-search')}</div><span>${inl(t.label)}</span></a>`).join('')}
       </div>
@@ -229,7 +249,7 @@ PAGES.home = () => {
       <div class="rv">
         ${POSTS.length ? `<div class="dual-h"><h2 class="sec-t">${inl(H.newsTitle)}</h2><div class="arrows"><button id="nPrev" aria-label="Önceki">${ic('left')}</button><button id="nNext" aria-label="Sonraki">${ic('right')}</button></div></div>
         <div class="news-s" id="newsSlider"><div class="s-track">${POSTS.map(p => `
-          <div><div class="news-slide"><div class="ph">${img(p.img, p.title)}</div>
+          <div><div class="news-slide"><div class="ph">${img(p.img, p.title, true, 'thumb')}</div>
             <div><h3>${esc(p.title)}</h3><p>${esc(p.ex)}</p><a class="more" href="#/sektorden/${esc(p.slug)}">${ic('arrow')} Devamını oku</a></div></div></div>`).join('')}</div></div>` : ''}
       </div>
       <div class="rv" style="--d:.1s">
@@ -243,7 +263,10 @@ PAGES.home = () => {
 PAGES.home.init = () => {
   const slides = $$('#hero .slide'), dots = $$('#hDots button');
   let k = 0, t;
-  const show = j => { k = (j + slides.length) % slides.length; slides.forEach((s, i) => s.classList.toggle('on', i === k)); dots.forEach((d, i) => d.classList.toggle('on', i === k)); };
+  // Diğer slaytların görseli ancak sırası gelince (bir sonraki önceden) yüklenir: açılışta tek büyük görsel iner
+  const load = i => { const b = slides[i] && $('.slide-bg', slides[i]); if (b && b.dataset.bg !== undefined) { b.setAttribute('style', bgVars(b.dataset.bg)); delete b.dataset.bg; } };
+  const show = j => { k = (j + slides.length) % slides.length; load(k); load((k + 1) % slides.length); slides.forEach((s, i) => s.classList.toggle('on', i === k)); dots.forEach((d, i) => d.classList.toggle('on', i === k)); };
+  if (slides.length > 1) document.readyState === 'complete' ? setTimeout(() => load(1), 800) : addEventListener('load', () => load(1), { once: true });
   const run = () => { clearInterval(t); if (!RM && slides.length > 1) t = setInterval(() => show(k + 1), Math.max(2, +(C.home?.slideInterval) || 6) * 1000); };
   dots.forEach((d, i) => d.addEventListener('click', () => { show(i); run(); }));
   run(); cleanups.push(() => clearInterval(t));
@@ -398,7 +421,7 @@ PAGES.ilan = (q, id) => {
   const yt = ytId(l.video);
   const vid = yt ? `<iframe title="Video" data-src="https://www.youtube-nocookie.com/embed/${yt}" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>`
     : /\.(mp4|webm)$/i.test(l.video || '') ? `<video controls preload="none" src="${esc(l.video)}"></video>`
-    : `<div class="bg" style="background-image:url('${esc(imgs[0] || '')}')"></div><div style="position:relative"><button class="play" id="vPlay" aria-label="Video">${ic('play', 'f')}</button><b>${esc(IC.videoTitle)}</b><p style="font-size:13px;opacity:.75">${esc(IC.videoText)}</p></div>`;
+    : `<div class="bg" style="background-image:url('${esc(vimg(imgs[0] || '', 1024))}')"></div><div style="position:relative"><button class="play" id="vPlay" aria-label="Video">${ic('play', 'f')}</button><b>${esc(IC.videoTitle)}</b><p style="font-size:13px;opacity:.75">${esc(IC.videoText)}</p></div>`;
   const suf = suffixOf(l);
   return `
   ${band(l.title, [CITY, l.ilce, l.mah ? l.mah + ' mah.' : '', D[l.d], cap(typeOf(l.t).label)].filter(Boolean),
@@ -415,11 +438,11 @@ PAGES.ilan = (q, id) => {
       </div>
       <div class="panel on" data-panel="foto">
         <div class="gal-card">
-          <div class="gal" id="gal"><div class="gal-track">${imgs.map((p, i) => `<div class="ph">${img(p, l.title + ' fotoğraf ' + (i + 1), i > 0)}</div>`).join('') || '<div class="ph"></div>'}</div></div>
+          <div class="gal" id="gal"><div class="gal-track">${imgs.map((p, i) => `<div class="ph">${img(p, l.title + ' fotoğraf ' + (i + 1), i > 0, 'full')}</div>`).join('') || '<div class="ph"></div>'}</div></div>
           ${imgs.length > 1 ? `<button class="gal-nav p" aria-label="Önceki fotoğraf">${ic('left')}</button>
           <button class="gal-nav n" aria-label="Sonraki fotoğraf">${ic('right')}</button>` : ''}
         </div>
-        ${imgs.length > 1 ? `<div class="thumbs" id="thumbs">${imgs.map((p, i) => `<button class="ph${i ? '' : ' on'}" data-i="${i}" aria-label="Fotoğraf ${i + 1}">${img(p)}</button>`).join('')}</div>` : ''}
+        ${imgs.length > 1 ? `<div class="thumbs" id="thumbs">${imgs.map((p, i) => `<button class="ph${i ? '' : ' on'}" data-i="${i}" aria-label="Fotoğraf ${i + 1}">${img(p, '', true, 'thumb')}</button>`).join('')}</div>` : ''}
       </div>
       ${hasMap ? `<div class="panel" data-panel="konum"><div class="map-box"><iframe title="İlan konumu" data-src="${mapSrc}"></iframe></div></div>` : ''}
       <div class="panel" data-panel="video"><div class="vid-box">${vid}</div></div>
@@ -438,7 +461,7 @@ PAGES.ilan = (q, id) => {
       <div class="side-card">
         <div class="price-box">${price(l)}${suf ? ` <small style="font-size:14px;color:#888">${esc(suf)}</small>` : ''}</div>
         <div class="agent">
-          <div>${ag.photo ? `<img class="agent-ph" src="${esc(ag.photo)}" alt="">` : ic('user')}<span>${esc(ag.name)}${ag.title ? `<br><small style="color:#999">${esc(ag.title)}</small>` : ''}</span></div>
+          <div>${ag.photo ? `<img class="agent-ph" src="${esc(vimg(ag.photo, 512))}" alt="" loading="lazy">` : ic('user')}<span>${esc(ag.name)}${ag.title ? `<br><small style="color:#999">${esc(ag.title)}</small>` : ''}</span></div>
           ${ag.phone ? `<a href="${telHref(ag.phone)}">${ic('mobile')}${esc(ag.phone)}</a>` : ''}
           ${ag.mail ? `<a href="mailto:${esc(ag.mail)}">${ic('mail')}${esc(ag.mail)}</a>` : ''}
           <button class="btn btn-white" data-msg="${l.id}">${ic('chat')}Mesaj Gönder</button>
@@ -493,15 +516,15 @@ PAGES.sektorden = (q, slug) => {
     if (!p) return band('Yazı bulunamadı', [['Sektörden', '#/sektorden']]);
     return `${band(p.title, [['Sektörden', '#/sektorden'], p.title])}
     <div class="wrap article">
-      <article class="rv">${p.img ? `<div class="cover ph">${img(p.img, p.title, false)}</div>` : ''}<small style="color:#999">${dateTR(p.date)}</small><div class="prose">${md(p.body)}</div>
+      <article class="rv">${p.img ? `<div class="cover ph">${img(p.img, p.title, false, 'full')}</div>` : ''}<small style="color:#999">${dateTR(p.date)}</small><div class="prose">${md(p.body)}</div>
         ${SK.ctaLabel ? `<p style="margin-top:24px"><a href="${esc(safeHref(SK.ctaHref))}" class="btn btn-red btn-pill">${esc(SK.ctaLabel)}</a></p>` : ''}</article>
-      <aside class="aside rv" style="--d:.1s"><h4>${esc(SK.asideTitle)}</h4>${POSTS.filter(x => x !== p).map(x => `<a href="#/sektorden/${esc(x.slug)}"><div class="ph">${img(x.img)}</div><span>${esc(x.title)}</span></a>`).join('')}</aside>
+      <aside class="aside rv" style="--d:.1s"><h4>${esc(SK.asideTitle)}</h4>${POSTS.filter(x => x !== p).map(x => `<a href="#/sektorden/${esc(x.slug)}"><div class="ph">${img(x.img, '', true, 'thumb')}</div><span>${esc(x.title)}</span></a>`).join('')}</aside>
     </div>`;
   }
   return `${band(SK.bandTitle, ['Sektörden'])}
   <div class="wrap blog-grid">${POSTS.map((p, i) => `
     <a class="post rv" style="--d:${(i % 3) * .08}s" href="#/sektorden/${esc(p.slug)}">
-      <div class="post-top"><div class="ph">${img(p.img, p.title)}</div><div><h3>${esc(p.title)}</h3><small>${dateTR(p.date)}</small></div></div>
+      <div class="post-top"><div class="ph">${img(p.img, p.title, true, 'thumb')}</div><div><h3>${esc(p.title)}</h3><small>${dateTR(p.date)}</small></div></div>
       <p>${esc(p.ex)}</p><span class="more">${ic('arrow')} Devamını oku</span>
     </a>`).join('') || `<div class="empty">${ic('search')}<p>Henüz yazı eklenmemiş.</p></div>`}</div>`;
 };

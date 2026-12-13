@@ -120,8 +120,9 @@ body.stuck .value-tab{transform:translateY(-110%)}
 .hero{position:relative;border-radius:20px;overflow:hidden;height:calc(100vh - 145px);min-height:540px;max-height:760px;background:var(--navy)}
 .slide{position:absolute;inset:0;opacity:0;transition:opacity 1.2s ease}
 .slide.on{opacity:1}
-.slide-bg{position:absolute;inset:0;background-size:cover;background-position:center;transform:scale(1.06);transition:transform 7s ease-out}
+.slide-bg{position:absolute;inset:0;background-image:var(--bg);background-size:cover;background-position:center;transform:scale(1.06);transition:transform 7s ease-out}
 .slide.on .slide-bg{transform:scale(1)}
+@media (max-width:959px){.slide-bg{background-image:var(--bg-s,var(--bg))}}
 .slide::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(26,34,69,.95) 0%,rgba(26,34,69,.82) 45%,rgba(26,34,69,.45) 100%)}
 .slogan{position:absolute;left:50px;bottom:56px;z-index:2;color:#fff;font-size:30px;font-weight:300;line-height:1.35}
 .slogan b{font-weight:600}

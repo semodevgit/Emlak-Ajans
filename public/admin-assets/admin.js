@@ -68,28 +68,142 @@ async function withBtn(btn, fn) {
   try { return await fn(); } catch (e) { toast(e.message, true); throw e; } finally { btn && btn.classList.remove('loading'); }
 }
 
-/* Görsel yükleme (büyük fotoğrafları tarayıcıda küçültür) */
-async function shrink(file) {
-  if (!/^image\/(jpeg|webp)$/.test(file.type) && !(file.type === 'image/png' && file.size > 3e6)) return file;
-  try {
-    const bmp = await createImageBitmap(file);
-    const MAX = 2200, k = Math.min(1, MAX / Math.max(bmp.width, bmp.height));
-    if (k === 1 && file.size < 1.5e6) return file;
-    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
-    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .86));
-    if (!blob || blob.size >= file.size) return file;
-    return new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' });
-  } catch { return file; }
+/* ================= GÖRSEL SIKIŞTIRMA =================
+   Her fotoğraf tarayıcıda, yüklenmeden önce 3 boyuta (uzun kenar 1920 / 1024 / 512 px) küçültülür
+   ve WebP'ye çevrilir (tarayıcı WebP üretemiyorsa JPEG; saydam PNG'ler PNG kalır). Dosya adları:
+   <ad>~1920.webp, <ad>~1024.webp, <ad>~512.webp. İçeriğe yalnızca ~1920 adresi yazılır; site bu
+   addan srcset üretir ve ziyaretçi ekranına yeten en küçük dosyayı indirir (bkz. site.js img()).
+   - Kalite: önce q=0.82; dosya boyut bütçesini aşarsa 0.77 → 0.72 (altına inilmez: çamurlaşmasın).
+   - Küçültme kademeli yarılama ile yapılır (tek adımda küçültmenin yaptığı tırtık/bulanıklık olmaz),
+     küçük boyutlara hafif keskinleştirme uygulanır.
+   - EXIF (konum vb.) yeniden kodlamada silinir. GIF (animasyon) ve ICO olduğu gibi yüklenir. */
+const IMG_SIZES = [1920, 1024, 512];
+const IMG_BUDGET = { 1920: 380e3, 1024: 150e3, 512: 55e3 };
+const VAR_RE = /~(1920|1024|512)\.(webp|jpe?g|png)$/i;
+const small = u => VAR_RE.test(u || '') ? u.replace(VAR_RE, '~512.$2') : u; // panel önizlemeleri için 512 px
+let webpOk;
+async function canWebp() {
+  if (webpOk === undefined) {
+    const c = document.createElement('canvas'); c.width = c.height = 2;
+    const b = await new Promise(r => c.toBlob(r, 'image/webp', .8)).catch(() => null);
+    webpOk = !!b && b.type === 'image/webp';
+  }
+  return webpOk;
 }
+function scaleTo(src, w, h) {
+  let cur = src, cw = src.width, ch = src.height;
+  while (cw / 2 >= w * 1.05) {
+    const n = document.createElement('canvas'); n.width = Math.round(cw / 2); n.height = Math.round(ch / 2);
+    const x = n.getContext('2d'); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+    x.drawImage(cur, 0, 0, n.width, n.height); cur = n; cw = n.width; ch = n.height;
+  }
+  const out = document.createElement('canvas'); out.width = w; out.height = h;
+  const x = out.getContext('2d', { willReadFrequently: true }); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+  x.drawImage(cur, 0, 0, w, h);
+  return out;
+}
+function sharpen(c, a) { // hafif keskinleştirme (3x3 çekirdek), kenarlara dokunmaz
+  const x = c.getContext('2d', { willReadFrequently: true }), { width: w, height: h } = c;
+  if (w < 3 || h < 3) return;
+  const im = x.getImageData(0, 0, w, h), s = im.data, o = new Uint8ClampedArray(s), k = 1 + 4 * a;
+  for (let y = 1; y < h - 1; y++) for (let i = (y * w + 1) * 4, e = (y * w + w - 1) * 4; i < e; i += 4)
+    for (let ch = 0; ch < 3; ch++) { const p = i + ch; o[p] = s[p] * k - a * (s[p - 4] + s[p + 4] + s[p - w * 4] + s[p + w * 4]); }
+  im.data.set(o); x.putImageData(im, 0, 0);
+}
+function hasAlpha(src) {
+  const c = document.createElement('canvas'); c.width = c.height = 48;
+  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(src, 0, 0, 48, 48);
+  const d = x.getImageData(0, 0, 48, 48).data;
+  for (let i = 3; i < d.length; i += 4) if (d[i] < 250) return true;
+  return false;
+}
+async function encode(c, type, budget) {
+  if (type === 'image/png') return new Promise(r => c.toBlob(r, type));
+  let b = null;
+  for (const q of [.82, .77, .72]) { b = await new Promise(r => c.toBlob(r, type, q)); if (!b || b.size <= budget) break; }
+  return b;
+}
+/* Bir dosyadan yüklenecek dosyaları üretir: [~1920, ~1024, ~512] ya da sıkıştırılamazsa [orijinal] */
+async function optimize(file, base, only) {
+  if (!/^image\/(jpeg|png|webp|avif|bmp|heic|heif)$/i.test(file.type) && !/\.(heic|heif)$/i.test(file.name)) return [file];
+  let bmp;
+  try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { try { bmp = await createImageBitmap(file); } catch { return [file]; } }
+  try {
+    const alpha = /png|webp|avif/i.test(file.type) && hasAlpha(bmp);
+    const type = await canWebp() ? 'image/webp' : alpha ? 'image/png' : 'image/jpeg';
+    const ext = { 'image/webp': 'webp', 'image/png': 'png', 'image/jpeg': 'jpg' }[type];
+    const long = Math.max(bmp.width, bmp.height), out = [];
+    for (const s of only ? [only] : IMG_SIZES) {
+      const k = Math.min(1, s / long), w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
+      const c = scaleTo(bmp, w, h);
+      if (k < .7 && s < 1920) sharpen(c, s === 512 ? .14 : .1);
+      let blob = await encode(c, type, IMG_BUDGET[s] || IMG_BUDGET[1920]);
+      // Zaten küçük ve aynı türde bir dosyaysa yeniden kodlamak yerine orijinali kullan
+      if (k === 1 && file.type === type && file.size <= (blob?.size || Infinity)) blob = file;
+      if (!blob) return [file];
+      out.push(new File([blob], only ? `${base}.${ext}` : `${base}~${s}.${ext}`, { type }));
+    }
+    return out;
+  } finally { bmp.close && bmp.close(); }
+}
+const fileBase = (name, used) => {
+  let b = String(name).replace(/\.[^.]+$/, '').replace(/~\d+$/, '').replace(/[^\p{L}\d_-]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'gorsel';
+  for (let i = 2, o = b; used.has(b.toLowerCase()); i++) b = `${o}-${i}`;
+  used.add(b.toLowerCase()); return b;
+};
 async function uploadFiles(list) {
-  const files = [...list].filter(f => /^image\//.test(f.type));
+  const files = [...list].filter(f => /^image\//.test(f.type) || /\.(heic|heif)$/i.test(f.name));
   if (!files.length) { toast('Lütfen görsel dosyası seçin.', true); return []; }
-  toast(`${files.length} görsel yükleniyor…`);
-  const ready = await Promise.all(files.map(shrink));
-  const urls = DATA?.env?.uploadMode === 'direct' ? await uploadDirect(ready) : (await api('POST', '/api/admin/upload', ready.reduce((fd, f) => (fd.append('files', f), fd), new FormData()))).files;
-  toast(`${urls.length} görsel yüklendi.`);
-  return urls;
+  toast(`${files.length} görsel sıkıştırılıyor…`);
+  const used = new Set(), groups = [];
+  // Demo'da görseller bellekte tutulur: tek, orta boy dosya yeter
+  for (const f of files) groups.push(await optimize(f, fileBase(f.name, used), DATA?.env?.demo ? 1024 : 0));
+  const before = files.reduce((a, f) => a + f.size, 0), after = groups.reduce((a, g) => a + g[0].size, 0);
+  const out = (await sendGroups(groups)).filter(Boolean);
+  toast(after < before * .9 ? `${out.length} görsel yüklendi · ${kb(before)} → ${kb(after)}` : `${out.length} görsel yüklendi.`);
+  return out;
+}
+/* Gruplar (her biri bir fotoğrafın boyutları) yüklenir; her grubun ilk (en büyük) adresi döner */
+async function sendGroups(groups) {
+  const out = [];
+  // Sunucu istek başına en fazla 40 dosya kabul eder: gruplar bölünmeden 39 dosyalık parçalara ayrılır
+  for (let i = 0; i < groups.length;) {
+    const part = [];
+    for (let n = 0; i < groups.length && (!part.length || n + groups[i].length <= 39); n += groups[i++].length) part.push(groups[i]);
+    const flat = part.flat();
+    const urls = DATA?.env?.uploadMode === 'direct' ? await uploadDirect(flat) : (await api('POST', '/api/admin/upload', flat.reduce((fd, f) => (fd.append('files', f), fd), new FormData()))).files;
+    let k = 0; for (const g of part) { out.push(urls[k]); k += g.length; }
+  }
+  return out;
+}
+/* Eski görselleri dönüştürme: boyut sürümü olmayan her görsel indirilir, sıkıştırılıp yeni adla
+   yüklenir, içerikteki bütün adresleri yenisiyle değiştirilir (sunucu: /media/replace), sonra eski
+   orijinal silinir. 6'şarlı partiler: sekme yarıda kapansa bile biten partiler kalıcıdır. */
+async function optimizeOld(list, step) {
+  let done = 0, failed = 0, before = 0, after = 0;
+  const used = new Set();
+  for (let i = 0; i < list.length; i += 6) {
+    const batch = list.slice(i, i + 6), groups = [], olds = [];
+    for (const x of batch) {
+      try {
+        const r = await fetch(x.url, { cache: 'no-store' });
+        if (!r.ok) throw new Error();
+        const b = await r.blob(), name = decodeURIComponent(x.url.split('/').pop().split('?')[0]).replace(/-[a-z0-9]{10,}(?=\.\w+$)/i, '');
+        const g = await optimize(new File([b], name, { type: b.type || 'image/jpeg' }), fileBase(name, used));
+        if (g.length < 2) { failed++; continue; }
+        groups.push(g); olds.push(x);
+      } catch { failed++; }
+    }
+    if (groups.length) {
+      const urls = await sendGroups(groups), map = {};
+      groups.forEach((g, j) => { if (urls[j]) { map[olds[j].url] = urls[j]; before += olds[j].size; after += g.reduce((a, f) => a + f.size, 0); } });
+      const r = await api('POST', '/api/admin/media/replace', { map });
+      for (const n of r.changed || []) if (r[n]) DATA[n] = r[n];
+      for (const u of Object.keys(map)) await api('DELETE', '/api/admin/media?url=' + encodeURIComponent(u)).catch(() => {});
+    }
+    done += batch.length; step(done);
+  }
+  return { failed, before, after };
 }
 /* Doğrudan yükleme: sunucudan imzalı adres alınır, dosya tarayıcıdan
    doğrudan depoya (Supabase Storage) gider. Sunucu yalnızca izin verir. */
@@ -149,7 +263,7 @@ async function pickMedia(multiple = false) {
     const sel = new Set(); let files = [];
     MD._onClose = () => res([]);
     const draw = () => {
-      $('[data-grid]', d).innerHTML = files.length ? files.map(f => `<div class="m-it${sel.has(f.url) ? ' sel' : ''}" data-u="${esc(f.url)}"><div class="im" style="background-image:url('${esc(f.url)}')"></div><div class="inf"><span>${esc(f.url.split('/').pop())}</span><span>${kb(f.size)}</span></div></div>`).join('')
+      $('[data-grid]', d).innerHTML = files.length ? files.map(f => `<div class="m-it${sel.has(f.url) ? ' sel' : ''}" data-u="${esc(f.url)}"><div class="im" style="background-image:url('${esc(f.thumb || small(f.url))}')"></div><div class="inf"><span>${esc(f.url.split('/').pop())}</span><span>${kb(f.size)}</span></div></div>`).join('')
         : `<div class="empty" style="grid-column:1/-1">${ic('image')}<p>Henüz görsel yok. Yukarıdan yükleyin.</p></div>`;
       $('[data-cnt]', d).textContent = sel.size ? `${sel.size} görsel seçildi` : '';
     };
@@ -436,7 +550,7 @@ function field(f, obj, ctx) {
   else if (T === 'image') {
     const draw = () => {
       const v = get();
-      wrap.innerHTML = `${lbl}<div class="img1"><div class="pv${v ? ' has' : ''}" style="${v ? `background-image:url('${esc(v)}')` : ''}">${v ? '' : ic('image')}</div>
+      wrap.innerHTML = `${lbl}<div class="img1"><div class="pv${v ? ' has' : ''}" style="${v ? `background-image:url('${esc(small(v))}')` : ''}">${v ? '' : ic('image')}</div>
         <div class="acts"><div style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn btn-navy btn-sm" data-a="up">${ic('upload')}Yükle</button><button type="button" class="btn btn-light btn-sm" data-a="lib">${ic('image')}Kütüphane</button>${v ? `<button type="button" class="btn btn-danger btn-sm" data-a="rm">${ic('trash')}Kaldır</button>` : ''}</div>
         ${v ? `<small>${esc(v)}</small>` : `<small>${esc(f.ph || 'Görsel seçilmedi')}</small>`}</div></div>${hint}`;
     };
@@ -457,7 +571,7 @@ function field(f, obj, ctx) {
     wrap.innerHTML = `${lbl}<div class="gallery"></div>${hint || '<div class="hint">İlk görsel kapak fotoğrafıdır. Sırayı değiştirmek için sürükleyip bırakın.</div>'}`;
     const g = $('.gallery', wrap);
     const draw = () => {
-      g.innerHTML = arr.map((u, i) => `<div class="g-it" draggable="true" data-i="${i}"><img src="${esc(u)}" alt="" loading="lazy">${i === 0 ? '<span class="cov">Kapak</span>' : ''}
+      g.innerHTML = arr.map((u, i) => `<div class="g-it" draggable="true" data-i="${i}"><img src="${esc(small(u))}" alt="" loading="lazy">${i === 0 ? '<span class="cov">Kapak</span>' : ''}
         <div class="ga">${i ? `<button type="button" data-a="cover" title="Kapak yap">${ic('star')}</button><button type="button" data-a="left" title="Sola taşı">${ic('left')}</button>` : ''}${i < arr.length - 1 ? `<button type="button" data-a="right" title="Sağa taşı">${ic('right')}</button>` : ''}<button type="button" data-a="del" title="Kaldır">${ic('trash')}</button></div></div>`).join('')
         + `<button type="button" class="g-add" data-a="up">${ic('upload')}Fotoğraf yükle<small style="font-weight:400">veya buraya sürükleyin</small></button><button type="button" class="g-add" data-a="lib">${ic('image')}Kütüphaneden seç</button>`;
     };
@@ -526,9 +640,9 @@ function field(f, obj, ctx) {
         } else {
           it.className = 'rep-it' + (i === open || f.open ? '' : ' closed');
           const th = f.thumb ? f.thumb(item) : null;
-          it.innerHTML = `<div class="rep-h"><span class="i">${i + 1}</span>${f.thumb ? `<span class="th" style="${th ? `background-image:url('${esc(th)}')` : ''}"></span>` : ''}<span class="t">${esc(title(item, i))}</span>${ctrls(i)}${ic('down', 'chev')}</div>`;
+          it.innerHTML = `<div class="rep-h"><span class="i">${i + 1}</span>${f.thumb ? `<span class="th" style="${th ? `background-image:url('${esc(small(th))}')` : ''}"></span>` : ''}<span class="t">${esc(title(item, i))}</span>${ctrls(i)}${ic('down', 'chev')}</div>`;
           const body = document.createElement('div'); body.className = 'rep-b';
-          body.appendChild(block(f.f, item, { ...ctx, change: () => { ctx.change(); $('.t', it).textContent = title(item, i); if (f.thumb) { const t2 = f.thumb(item); $('.th', it).style.backgroundImage = t2 ? `url('${t2}')` : ''; } } }));
+          body.appendChild(block(f.f, item, { ...ctx, change: () => { ctx.change(); $('.t', it).textContent = title(item, i); if (f.thumb) { const t2 = f.thumb(item); $('.th', it).style.backgroundImage = t2 ? `url('${small(t2)}')` : ''; } } }));
           it.appendChild(body);
         }
         box.appendChild(it);
@@ -623,7 +737,7 @@ ROUTES.panel = async c => {
         <ul class="mini-list">${msgs.length ? msgs.map(m => `<li><a href="#/mesajlar" style="display:flex;gap:14px;align-items:center;flex:1;min-width:0"><span class="badge" style="margin:0;${m.read ? 'background:var(--soft);color:var(--muted)' : ''}">${m.read ? '✓' : 'Yeni'}</span><div class="mt"><b>${esc(m.name)} · <span style="font-weight:500;color:var(--muted)">${esc(MSG_T[m.type] || m.type)}</span></b><small>${esc(m.message.slice(0, 90))}</small></div></a><small style="color:var(--muted);white-space:nowrap">${ago(m.date)}</small></li>`).join('') : `<li><div class="empty" style="padding:30px;width:100%">${ic('inbox')}<p>Henüz mesaj yok.</p></div></li>`}</ul>
       </div>
       <div class="card"><div class="card-h"><div><h2>Son Eklenen İlanlar</h2></div><div class="r"><a class="btn btn-red btn-sm" href="#/ilanlar/yeni">${ic('plus')}Yeni İlan</a></div></div>
-        <ul class="mini-list">${recentL.map(l => `<li><a href="#/ilanlar/${l.id}" style="display:flex;gap:14px;align-items:center;flex:1;min-width:0"><img class="thumb" src="${esc((l.imgs || [])[0] || '')}" alt=""><div class="mt"><b>${esc(l.title)}</b><small>#${l.id} · ${esc(l.ilce)} · ${fmt(l.price)} ${CUR()}</small></div></a><span class="pill ${l.d === 'satilik' ? 'sat' : 'kir'}">${esc(D_LABEL(l.d))}</span></li>`).join('')}</ul>
+        <ul class="mini-list">${recentL.map(l => `<li><a href="#/ilanlar/${l.id}" style="display:flex;gap:14px;align-items:center;flex:1;min-width:0"><img class="thumb" src="${esc(small((l.imgs || [])[0] || ''))}" alt=""><div class="mt"><b>${esc(l.title)}</b><small>#${l.id} · ${esc(l.ilce)} · ${fmt(l.price)} ${CUR()}</small></div></a><span class="pill ${l.d === 'satilik' ? 'sat' : 'kir'}">${esc(D_LABEL(l.d))}</span></li>`).join('')}</ul>
       </div>
     </div>
     <div>
@@ -735,7 +849,7 @@ function listingList(c) {
       </div>
       ${shown.length ? `<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Görsel</th><th>İlan</th><th class="hide-sm">Durum</th><th class="hide-md">Fiyat</th><th class="hide-md">Tarih</th><th>Yayında</th><th title="Anasayfada öne çıkar">Öne Çıkan</th><th></th></tr></thead><tbody>
         ${shown.map(l => `<tr data-id="${l.id}">
-          <td><a href="#/ilanlar/${l.id}"><img class="thumb" src="${esc((l.imgs || [])[0] || '')}" alt="" loading="lazy"></a></td>
+          <td><a href="#/ilanlar/${l.id}"><img class="thumb" src="${esc(small((l.imgs || [])[0] || ''))}" alt="" loading="lazy"></a></td>
           <td><a class="ttl" href="#/ilanlar/${l.id}">${esc(l.title || '(başlıksız)')}</a><div class="sub">#${l.id} · ${esc(l.ilce)}${l.mah ? ' / ' + esc(l.mah) : ''} · ${fmt(l.m2)} m² · ${esc(l.sub || T_LABEL(l.t))}</div></td>
           <td class="hide-sm"><span class="pill ${l.d === (S().statuses || [])[0]?.key ? 'sat' : 'kir'}">${esc(D_LABEL(l.d))}</span><div class="sub" style="margin-top:4px">${esc(T_LABEL(l.t))}</div></td>
           <td class="hide-md" style="font-weight:700;white-space:nowrap">${fmt(l.price)} ${CUR()}</td>
@@ -837,7 +951,7 @@ function postList(c) {
     c.innerHTML = `
     <div class="page-intro"><p>“Sektörden” sayfasında ve anasayfadaki haber kaydırıcısında görünen yazılar.</p><a class="btn btn-red" href="#/yazilar/yeni">${ic('plus')}Yeni Yazı</a></div>
     <div class="card">${list.length ? `<table class="tbl"><thead><tr><th>Görsel</th><th>Başlık</th><th class="hide-sm">Tarih</th><th>Yayında</th><th></th></tr></thead><tbody>
-      ${list.map(p => `<tr data-id="${p.id}"><td><a href="#/yazilar/${p.id}"><img class="thumb" src="${esc(p.img || '')}" alt=""></a></td>
+      ${list.map(p => `<tr data-id="${p.id}"><td><a href="#/yazilar/${p.id}"><img class="thumb" src="${esc(small(p.img || ''))}" alt=""></a></td>
         <td><a class="ttl" href="#/yazilar/${p.id}">${esc(p.title)}</a><div class="sub">${esc(p.ex || '')}</div></td>
         <td class="hide-sm sub">${dateTR(p.date)}</td>
         <td><label class="sw"><input type="checkbox" data-pub ${p.published !== false ? 'checked' : ''}><i></i></label></td>
@@ -1146,8 +1260,9 @@ ROUTES.medya = async c => {
   const draw = () => {
     const list = files.filter(x => (f === 'all' || (f === 'unused' ? !x.used : x.used)) && (!q || x.url.toLowerCase().includes(q.toLowerCase())));
     const total = files.reduce((a, x) => a + x.size, 0);
+    const old = DATA.env?.demo ? [] : files.filter(x => !x.variants && /\.(jpe?g|png|webp|avif|bmp)$/i.test(x.url));
     c.innerHTML = `
-    <div class="page-intro"><p>${DATA.env?.storage === 'remote' ? 'Bu siteye ait, bulut depoda (CDN) duran tüm görseller.' : 'Sunucuda <code>public/uploads</code> klasöründe duran tüm görseller.'} ${files.length} dosya · ${kb(total)}</p><button class="btn btn-red" id="mUp">${ic('upload')}Görsel Yükle</button></div>
+    <div class="page-intro"><p>${DATA.env?.storage === 'remote' ? 'Bu siteye ait, bulut depoda (CDN) duran tüm görseller.' : 'Sunucuda <code>public/uploads</code> klasöründe duran tüm görseller.'} ${files.length} görsel · ${kb(total)}<br><small style="color:var(--muted)">Yüklenen fotoğraflar otomatik sıkıştırılır (WebP, 3 boyut); ziyaretçi ekranına uygun boyutu indirir.</small></p><div style="display:flex;gap:8px;flex-wrap:wrap">${old.length ? `<button class="btn btn-navy" id="mOpt" title="Eski, sıkıştırılmamış görselleri dönüştürür">${ic('image')}${old.length} eski görseli optimize et</button>` : ''}<button class="btn btn-red" id="mUp">${ic('upload')}Görsel Yükle</button></div></div>
     <div class="drop" id="mDrop">${ic('upload')}<div><b>Görselleri buraya sürükleyip bırakın</b><br><small>JPG, PNG, WEBP, GIF, AVIF · en fazla 15 MB</small></div></div>
     <div class="chips">
       <button class="chip${f === 'all' ? ' on' : ''}" data-f="all">Tümü <span class="n">${files.length}</span></button>
@@ -1155,10 +1270,21 @@ ROUTES.medya = async c => {
       <button class="chip${f === 'unused' ? ' on' : ''}" data-f="unused">Kullanılmayan <span class="n">${files.filter(x => !x.used).length}</span></button>
       <div class="search" style="margin-left:auto;min-width:240px">${ic('search')}<input class="inp" id="mq" style="height:32px" placeholder="Dosya adı ara" value="${esc(q)}"></div>
     </div>
-    <div class="media">${list.map(x => `<div class="m-it" data-u="${esc(x.url)}"><a class="im" href="${esc(x.url)}" target="_blank" rel="noopener" style="display:block;background-image:url('${esc(x.url)}')"></a>
+    <div class="media">${list.map(x => `<div class="m-it" data-u="${esc(x.url)}"><a class="im" href="${esc(x.url)}" target="_blank" rel="noopener" style="display:block;background-image:url('${esc(x.thumb || small(x.url))}')"></a>
       <div class="inf"><span title="${esc(x.url)}">${esc(x.url.split('/').pop())}</span>${x.used ? `<span class="pill ok">${x.used}× kullanılıyor</span>` : `<span class="pill gray">${kb(x.size)}</span>`}</div>
       <div class="ma"><button data-copy title="Adresi kopyala">${ic('copy')}</button><button data-del title="Sil">${ic('trash')}</button></div></div>`).join('') || `<div class="empty" style="grid-column:1/-1">${ic('image')}<p>Görsel bulunamadı.</p></div>`}</div>`;
     $('#mUp').onclick = async () => { try { await uploadFiles(await chooseFiles(true)); await load(); } catch (e) { toast(e.message, true); } };
+    const ob = $('#mOpt');
+    if (ob) ob.onclick = async () => {
+      const sz = old.reduce((a, x) => a + x.size, 0);
+      if (!await ask(`<b>${old.length} görsel (${kb(sz)})</b> sıkıştırılıp 3 boyutlu WebP'ye çevrilecek. Sitedeki bütün adresleri kendiliğinden güncellenir, eski büyük dosyalar silinir.<br><br>İşlem bu tarayıcıda yapılır; bitene kadar bu sekmeyi kapatmayın.`, { ok: 'Optimize et', danger: false, title: 'Görselleri optimize et' })) return;
+      ob.disabled = true; ob.classList.add('loading');
+      try {
+        const r = await optimizeOld(old, n => { ob.lastChild.textContent = ` ${n} / ${old.length}`; });
+        toast(`Bitti · ${kb(r.before)} → ${kb(r.after)}${r.failed ? ` · ${r.failed} görsel dönüştürülemedi` : ''}`, !!r.failed && !r.before);
+      } catch (e) { toast(e.message, true); }
+      await load();
+    };
     dropZone($('#mDrop'), async fl => { await uploadFiles(fl); await load(); });
     $$('[data-f]', c).forEach(b => b.onclick = () => { f = b.dataset.f; draw(); });
     const mq = $('#mq'); mq.oninput = () => { q = mq.value; const p = mq.selectionStart; draw(); const n = $('#mq'); n.focus(); n.setSelectionRange(p, p); };

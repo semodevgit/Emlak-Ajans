@@ -66,6 +66,13 @@ async function loadDb() {
   const fp = adminEnvFp();
   if (fp && db.admin.envFp !== fp) { db.admin = { ...newAdmin(), envFp: fp }; seed.admin = db.admin; }
   if (brand.migrate(db)) Object.assign(seed, { settings: db.settings, content: db.content, posts: db.posts, agents: db.agents });
+  // Örnek görsellerin eski .jpg adresleri → sıkıştırılmış WebP boyut sürümleri (idempotent, değişirse bir kez yazılır)
+  for (const n of ['settings', 'content', 'listings', 'posts', 'agents']) {
+    const s = JSON.stringify(db[n]);
+    if (!s || !s.includes('/uploads/seed/')) continue;
+    const t = s.replace(/\/uploads\/seed\/([a-z0-9]+)\.jpg/g, '/uploads/seed/$1~1920.webp');
+    if (t !== s) { db[n] = JSON.parse(t); seed[n] = db[n]; }
+  }
   if (Object.keys(seed).length) await store.saveDocs(seed); // ilk kurulum / tek seferlik geçiş
   return db;
 }
@@ -192,6 +199,8 @@ app.use((req, res, next) => { res.set('X-Content-Type-Options', 'nosniff'); res.
 app.use('/assets', express.static(path.join(ROOT, 'public', 'assets'), { maxAge: '1h' }));
 app.use('/admin-assets', express.static(path.join(ROOT, 'public', 'admin-assets'), { maxAge: 0 }));
 app.use('/uploads', express.static(path.join(ROOT, 'public', 'uploads'), { maxAge: '7d', dotfiles: 'deny' }));
+// Vercel'in kendi yolları (ör. Analytics kapalıyken /_vercel/insights/script.js) siteye düşerse HTML değil 404 dönsün
+app.use('/_vercel', (req, res) => res.status(404).type('text/plain').send('Bulunamadı'));
 
 /* ---------- Site ---------- */
 const sendSite = wrap(async (req, res) => {
@@ -429,6 +438,11 @@ app.delete('/api/admin/messages/:id', wrap(async (req, res) => { await store.mes
    - direct: tarayıcı imzalı adres alır, dosyayı doğrudan Supabase Storage'a yükler
    - local:  dosya bu sunucuya yüklenir (yerel geliştirme) */
 const IMG_EXT = { '.jpg': 1, '.jpeg': 1, '.png': 1, '.webp': 1, '.gif': 1, '.avif': 1, '.ico': 1 };
+/* Boyut sürümleri: <kök>~1920.webp / ~1024 / ~512 (panel üretir, site srcset kurar) */
+const VAR_SIZES = [1920, 1024, 512];
+const VAR_NAME_RE = /^(.+)~(1920|1024|512)$/;
+const VAR_URL_RE = /^(.+)~(1920|1024|512)\.(webp|jpe?g|png)$/i;
+const newStem = base => `${slugify(base).slice(0, 40) || 'gorsel'}-${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
 app.post('/api/admin/upload/sign', wrap(async (req, res) => {
   if (uploadMode() !== 'direct') return res.status(400).json({ error: 'Bu kurulumda doğrudan yükleme kapalı.' });
   const files = Array.isArray(req.body?.files) ? req.body.files.slice(0, 40) : [];
@@ -445,8 +459,11 @@ app.post('/api/admin/upload', (req, res, next) => {
         fs.mkdirSync(dir, { recursive: true }); cb(null, dir);
       },
       filename: (r, f, cb) => {
-        const ext = path.extname(f.originalname).toLowerCase();
-        cb(null, `${slugify(path.basename(f.originalname, ext)).slice(0, 40)}-${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}${ext}`);
+        // Panel aynı fotoğrafın boyutlarını "<ad>~1920.webp, <ad>~1024.webp…" diye yollar: hepsi aynı kökü paylaşır
+        const ext = path.extname(f.originalname).toLowerCase(), base = path.basename(f.originalname, ext);
+        const m = base.match(VAR_NAME_RE), stems = r._stems ??= {};
+        const stem = m ? (stems[m[1]] ??= newStem(m[1])) : newStem(base);
+        cb(null, `${stem}${m ? '~' + m[2] : ''}${ext}`);
       }
     }),
     limits: { fileSize: 15 * 1024 * 1024, files: 40 },
@@ -460,18 +477,54 @@ app.post('/api/admin/upload', (req, res, next) => {
   });
 });
 
-/* Medya kütüphanesi */
+/* Medya kütüphanesi
+   Bir fotoğrafın boyutları (~1920/~1024/~512) tek kayıt olarak döner: url = en büyüğü (içerikte
+   geçen adres), thumb = en küçüğü, size = toplam. Silince bütün boyutları silinir. */
+const DOC_KEYS = ['settings', 'content', 'listings', 'posts', 'agents'];
 app.get('/api/admin/media', wrap(async (req, res) => {
   const db = req.db;
-  const all = JSON.stringify([db.settings, db.content, db.listings, db.posts, db.agents]);
-  const files = (await store.media.list())
-    .map(f => ({ ...f, used: all.split(JSON.stringify(f.url).slice(1, -1)).length - 1 }))
+  const all = JSON.stringify(DOC_KEYS.map(k => db[k]));
+  const groups = new Map();
+  for (const f of await store.media.list()) {
+    if (f.url.startsWith("/uploads/seed/")) continue; // örnek görseller repoya aittir, kütüphanede gösterilmez
+    const m = f.url.match(VAR_URL_RE), key = m ? m[1] + '|' + m[3].toLowerCase() : f.url;
+    const g = groups.get(key);
+    if (!g) { groups.set(key, { ...f, w: m ? +m[2] : 0, thumb: f.url, tw: m ? +m[2] : 0 }); continue; }
+    g.size += f.size; g.mtime = Math.max(g.mtime, f.mtime);
+    if (+m[2] > g.w) { g.url = f.url; g.w = +m[2]; }
+    if (+m[2] < g.tw) { g.thumb = f.url; g.tw = +m[2]; }
+  }
+  const files = [...groups.values()]
+    .map(({ w, tw, ...f }) => ({ ...f, variants: w > 0, used: all.split(JSON.stringify(f.url).slice(1, -1)).length - 1 }))
     .sort((a, b) => b.mtime - a.mtime);
   res.json({ files });
 }));
 app.delete('/api/admin/media', wrap(async (req, res) => {
-  await store.media.remove(String(req.query.url || ''));
+  const url = String(req.query.url || '');
+  await store.media.remove(url);
+  // Aynı fotoğrafın diğer boyutları (yoksa sessizce geç)
+  if (VAR_URL_RE.test(url)) for (const s of VAR_SIZES) {
+    const u = url.replace(VAR_URL_RE, `$1~${s}.$3`);
+    if (u !== url) await store.media.remove(u).catch(() => {});
+  }
   res.json({ ok: true });
+}));
+/* Eski görselleri optimize etme: panel görseli sıkıştırıp yeni adresine yükler, burada içerikteki
+   bütün eski adresler yenisiyle değiştirilir (ilanlar, yazılar, sayfa içerikleri, ayarlar, danışmanlar). */
+app.post('/api/admin/media/replace', wrap(async (req, res) => {
+  const db = req.db, map = req.body?.map;
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return res.status(400).json({ error: 'Geçersiz istek.' });
+  const pairs = Object.entries(map).slice(0, 200).filter(([a, b]) => typeof a === 'string' && typeof b === 'string'
+    && a && a.length < 600 && b.length < 600 && a !== b && safeUrl(a) && safeUrl(b) && VAR_URL_RE.test(b));
+  const docs = {};
+  for (const k of DOC_KEYS) {
+    let s = JSON.stringify(db[k]);
+    const o = s;
+    for (const [a, b] of pairs) s = s.split(JSON.stringify(a).slice(1, -1)).join(JSON.stringify(b).slice(1, -1));
+    if (s !== o) docs[k] = JSON.parse(s);
+  }
+  if (Object.keys(docs).length && !DEMO) await putMany(db, docs);
+  res.json({ ok: true, changed: Object.keys(docs), ...Object.fromEntries(DOC_KEYS.map(k => [k, docs[k] || db[k]])) });
 }));
 
 /* Hesap */

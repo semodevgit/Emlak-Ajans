@@ -162,9 +162,10 @@ Yönetici (`/api/admin/*`, önce `fresh` veri + oturum doğrulama → `req.db`):
 | `PUT brand` | Marka Bilgileri (bkz. §6). |
 | `POST/PUT/DELETE listings|posts|agents[/:id]`, `PUT <koleksiyon>` | CRUD + toplu sıralama. İlan id'si değiştirilebilir (çakışma kontrolü var). |
 | `PATCH/DELETE messages/:id`, `POST messages/read-all` | Mesajlar. |
-| `POST upload/sign` | **direct** mod: imzalı yükleme adresleri (en fazla 40 dosya). |
+| `POST upload/sign` | **direct** mod: imzalı yükleme adresleri (en fazla 40 dosya; `<ad>~<boyut>` adları aynı kökü paylaşır). |
 | `POST upload` | **local** mod: multer ile `public/uploads/YYYY-MM/`. |
-| `GET/DELETE media` | Medya kütüphanesi (`used` = içerikte kaç yerde geçtiği). |
+| `GET/DELETE media` | Medya kütüphanesi (`used` = içerikte kaç yerde geçtiği; boyut sürümleri tek kayıt, silme hepsini siler). |
+| `POST media/replace` | Eski görsel adreslerini yenileriyle bütün belgelerde değiştirir (optimize aracı). |
 | `PUT account` | E-posta/şifre (mevcut şifre zorunlu, yeni ≥ 6 karakter). |
 | `GET backup` · `POST restore` | Yedek: `{ app: 'emlak-ajans', version: 2, ...belgeler, messages }`. `BACKUP_APPS` eski `platinemlak` yedeklerini de kabul eder. |
 
@@ -175,9 +176,18 @@ Son: bilinmeyen `/api/*` → 404 JSON; diğer her yol → `/`'e yönlendirme. Ha
 ## 9. Görseller
 
 - `uploadMode()`: DEMO ya da file → `local`; remote → `direct`.
-- **direct:** panel → `POST /api/admin/upload/sign` → veri API'si `createSignedUploadUrl` döner → **tarayıcı** dosyayı doğrudan Supabase Storage'a PUT eder (FormData, `cacheControl=31536000`, `x-upsert:false`), aynı anda en fazla 4, büyük görseller önce ~2200 px'e küçültülür. Herkese açık adres: `${SUPABASE_URL}/storage/v1/object/public/media/<site_id>/<yyyy-mm>/<ad>-<rastgele>.<uzantı>`.
+- **direct:** panel → `POST /api/admin/upload/sign` → veri API'si `createSignedUploadUrl` döner → **tarayıcı** dosyayı doğrudan Supabase Storage'a PUT eder (FormData, `cacheControl=31536000`, `x-upsert:false`), aynı anda en fazla 4. Herkese açık adres: `${SUPABASE_URL}/storage/v1/object/public/media/<site_id>/<yyyy-mm>/<ad>-<rastgele>~<boyut>.webp`.
 - Görseller **hiçbir sunucu fonksiyonundan geçmez.** "15 site aynı anda, görseller anında" vaadi buna dayanır; görseli sunucu üzerinden proxy'leyen bir şey yazmayın.
 - `headTags` Storage kökenine `preconnect`/`dns-prefetch` ekler. Site `img()` yardımcısı `decoding="async"`, ilk görsellerde `fetchpriority="high"`, diğerlerinde `loading="lazy"` kullanır.
+
+### Sıkıştırma ve boyut sürümleri (CDN çıkışı/depo tasarrufu: Supabase ücretsiz planda çıkış 5 GB/ay)
+- **Panel (`admin.js` → `optimize()`)** her fotoğrafı yüklemeden önce tarayıcıda 3 dosyaya çevirir: uzun kenar **1920 / 1024 / 512** px, **WebP** (tarayıcı WebP üretemiyorsa JPEG; saydam PNG → PNG). Kalite önce 0.82; bütçe (`IMG_BUDGET`: 380 / 150 / 55 KB) aşılırsa 0.77 → **0.72'nin altına inilmez** (çamurlaşmasın). Kademeli yarılama ile küçültme, küçük boyutlarda hafif keskinleştirme; EXIF (GPS dahil) silinir. GIF/ICO ve çözülemeyen dosyalar olduğu gibi gider. Demo'da tek 1024 dosya.
+- **Adlandırma sözleşmesi:** `<kök>~1920.webp`, `<kök>~1024.webp`, `<kök>~512.webp` (regex `VAR_RE`/`VAR_URL_RE`). Panel adları `<ad>~<boyut>.<uzantı>` gönderir; veri API'si (`/v1/media/sign`) ve yerel multer aynı istekteki aynı `<ad>`'a **tek kök** verir. İçeriğe yalnızca **~1920** adresi yazılır. Bu sözleşmeyi bozmayın: site, panel, medya listesi ve silme ona dayanır.
+- Bir istek ≤ 40 dosya: `sendGroups()` grupları bölmeden 39'luk parçalara ayırır.
+- **Site (`site.js` → `img(src, alt, lazy, kind)`)** `srcset` kurar: `card` (512/1024, telefonda 1920 inmez), `full` (galeri/kapak 1024/1920), `thumb` (yalnız 512). Arka planlar `bgVars()` ile `--bg` (1920) / `--bg-s` (≤ 959 px: 1024). Anasayfa slaytlarında yalnız ilk görsel açılışta iner, sonrakiler sırası gelince (`data-bg`). Logo, danışman fotoğrafı ve panel önizlemeleri (`small()`) 512 kullanır. Boyut sürümü olmayan eski adresler olduğu gibi çalışır.
+- **Medya listesi** (`GET /api/admin/media`) boyutları tek kayıtta toplar (`url` = 1920, `thumb` = 512, `size` = toplam, `variants`); `DELETE` bütün boyutları siler. `/uploads/seed/` listede gösterilmez.
+- **Eski görseller:** Medya sayfasındaki "N eski görseli optimize et" düğmesi (`optimizeOld()`) sürümü olmayan her görseli indirir, sıkıştırıp yükler, `POST /api/admin/media/replace { map: {eski: yeni} }` ile bütün belgelerde adresi değiştirir (yeni adres `VAR_URL_RE`'ye ve `safeUrl`'e uymalı), sonra eskisini siler. 6'şarlı partiler; yarıda kalırsa biten partiler kalıcı.
+- **Örnek görseller** `public/uploads/seed/<ad>~{1920,1024,512}.webp` olarak repodadır (eski `.jpg`'ler de durur). `loadDb` eski `/uploads/seed/<ad>.jpg` adreslerini bir kez `~1920.webp`'ye çevirip yazar. Yeni örnek görsel eklerseniz üç WebP sürümünü de ekleyin.
 
 ---
 
