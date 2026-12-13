@@ -1,21 +1,30 @@
 {
   "name": "emlak-ajans",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Emlak Ajans – Vercel + Supabase (Emlak-Veritabani) ile çalışan emlak sitesi ve yönetici paneli",
-  "main": "app.js",
-  "type": "commonjs",
+  "description": "Emlak Ajans – Next.js site + yönetici paneli (veri: Emlak-Veritabani API'si)",
   "scripts": {
-    "start": "node server.js",
-    "dev": "node --watch server.js",
-    "seed-images": "node scripts/seed-images.js",
-    "check": "node -e \"require('./app')\""
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "check": "tsc --noEmit && next build",
+    "seed-images": "node scripts/seed-images.js"
   },
   "engines": {
-    "node": ">=20.12"
+    "node": ">=20.9"
   },
   "dependencies": {
-    "express": "^5.3.0",
-    "multer": "^2.5.0"
+    "@vercel/analytics": "^2.0.1",
+    "@vercel/oidc": "^6.0.0",
+    "next": "^16.5.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "^7.0.2"
   }
 }

@@ -1,6 +1,6 @@
 # Emlak Ajans
 
-Emlak ofisleri için site ve yönetici paneli. Tek kod tabanından her müşteriye ayrı bir Vercel projesi açılır. Veriler, ayrı repodaki **[Emlak-Veritabani](https://github.com/semodevgit/Emlak-Veritabani)** API'si üzerinden Supabase'de, her site için yalıtılmış olarak tutulur.
+Emlak ofisleri için site ve yönetici paneli (**Next.js**, App Router + TypeScript). Tek kod tabanından her müşteriye ayrı bir Vercel projesi açılır. Veriler, ayrı repodaki **[Emlak-Veritabani](https://github.com/semodevgit/Emlak-Veritabani)** API'si üzerinden Supabase'de, her site için yalıtılmış olarak tutulur.
 
 ```
  Ziyaretçi ──▶ müşteri-a.vercel.app ─┐                     ┌─▶ Supabase Postgres  (site_id ile ayrılmış)
@@ -13,14 +13,17 @@ Emlak ofisleri için site ve yönetici paneli. Tek kod tabanından her müşteri
 - **Sıfır ayar:** Veritabanı adresi koda gömülüdür. Site, Vercel'in her projeye otomatik verdiği imzalı kimlikle (OIDC) veritabanına bağlanır. İlk açılışta veritabanında kendine ait siteyi kendisi açar. Anahtar üretmek, komut çalıştırmak gerekmez.
 - **Yalıtım:** Her Vercel projesi ayrı bir sitedir. API, site kimliğini istekten değil Vercel'in imzalı kimliğinden çözer. Yalnızca sizin Vercel hesabınızdaki projeler kabul edilir. Bir site başka bir sitenin verisine, mesajına ya da görseline erişemez.
 - **Görseller:** Panel her fotoğrafı yüklemeden önce tarayıcıda sıkıştırır (WebP, 1920 / 1024 / 512 px üç boyut; 5–6 MB'lık telefon fotoğrafı ≈ 250 / 90 / 25 KB) ve **doğrudan** görsel deposuna yükler (imzalı adresle): Cloudflare R2 (indirme trafiği ücretsiz), R2 kurulmadıysa Supabase Storage. Site her yerde ekrana yeten en küçük boyutu indirir; telefonda büyük boyut hiç inmez. Eski, sıkıştırılmamış görseller için Medya sayfasında **"eski görselleri optimize et"**, R2'ye geçmeden önce Supabase'e yüklenmiş görseller için **"görselleri yeni depoya taşı"** düğmesi vardır: tek tıkla taşır, sitedeki adresleri günceller, eski dosyaları siler. Ziyaretçi de görseli doğrudan CDN'den alır (1 yıl önbellek). Görseller hiçbir sunucu fonksiyonunun içinden geçmez; 15 site aynı anda çalışsa da görseller hiçbir sunucuyu beklemez.
-- **Anında açılış:** Siteye ikinci kez gelen ziyaretçi sayfayı tarayıcı önbelleğinden (service worker) ağı beklemeden görür; güncel sürüm arkada kontrol edilir, değişiklik varsa sayfa kendiliğinden yenilenir. Görseller bir kez iner, yalnızca yeni görseller indirilir. Ziyaretçinin sıradaki adımda göreceği görseller (üstüne gelinen ilanın galerisi, galerideki sıradaki fotoğraf) boşta iken önceden indirilir.
-- **Hız:** Sayfa verisi sunucuda kısa süre (5 sn) önbelleğe alınır, Vercel CDN'i de 10 sn saklar. Sitede yapılan değişiklik ziyaretçilere en geç ~15 saniyede yansır. Panelden "Siteyi Gör" ile açınca değişiklik hemen görünür.
+- **Anında açılış:** Sayfalar sunucuda hazır HTML olarak gelir (arama motorları için de). Siteye tekrar gelen ziyaretçi uygulama dosyalarını, yazı tiplerini ve görselleri tarayıcı önbelleğinden (service worker) alır; bağlantı yavaşsa ya da yoksa son görülen sayfa açılır. Ziyaretçinin sıradaki adımda göreceği görseller (üstüne gelinen ilanın galerisi, galerideki sıradaki fotoğraf) boşta iken önceden indirilir.
+- **Hız:** Sayfa verisi sunucuda kısa süre (5 sn) önbelleğe alınır; sitede yapılan değişiklik ziyaretçilere en geç birkaç saniyede yansır. Panelden "Siteyi Gör" ile açınca değişiklik hemen görünür.
+- **Gerçek adresler:** Sayfalar `/ilanlar?d=satilik`, `/ilan/1093`, `/sektorden/yazi-adi` gibi gerçek adreslerdedir. Eski `/#/…` bağlantıları kendiliğinden yeni adrese gider.
 
 ## Yerelde çalıştırma
 
 ```bash
 npm install
-npm start            # http://localhost:3000  ·  panel: /yonetici
+npm run dev          # geliştirme: http://localhost:3000  ·  panel: /yonetici
+npm run check        # tip denetimi + üretim derlemesi
+npm run build && npm start   # üretim sürümünü yerelde çalıştırma
 ```
 
 Bilgisayarda site **yerel modda** çalışır: veriler `data/*.json`, görseller `public/uploads/` içinde durur.
@@ -45,7 +48,7 @@ Site ilk açılışta veritabanında kendine ait kaydı açar ve varsayılan iç
 
 Sitede Vercel Web Analytics kodu hazırdır. Her müşteri projesinde bir kez Vercel'de projenin **Analytics** sekmesinden **Enable**'a basın; istatistikler bir sonraki deploy'dan itibaren toplanır. Açılmadıysa site normal çalışır, yalnızca sayım yapılmaz.
 
-- **Sayfalar** gerçek yol olarak görünür: `/ilan/1093`, `/ilanlar/satilik`, `/sektorden/<yazı>`, `/iletisim`…
+- **Sayfalar** gerçek yol olarak görünür ve türüne göre gruplanır: `/ilan/1093` (`/ilan/[id]`), `/sektorden/<yazı>` (`/sektorden/[slug]`), `/ilanlar`, `/iletisim`…
 - **Olaylar** (Vercel Pro planında görünür): `Form Gönderildi` (tür: iletisim / degerleme / ilan / video), `Telefon Tıklandı`, `WhatsApp Tıklandı` (hangi sayfadan).
 - Yönetici paneli ve paneldeki "Siteyi Gör" önizlemesi sayılmaz. Çerez kullanılmaz, kişisel veri gönderilmez.
 - Kapatmak için projeye `VERCEL_ANALYTICS=0` ekleyin.
@@ -75,16 +78,18 @@ Eski kurulumlar ilk açılışta otomatik dönüştürülür: içerikte düz yaz
 
 | Yol | İçerik |
 | --- | --- |
-| `app.js` | Express uygulaması: sayfalar, API, oturum, yükleme |
-| `api/index.js` | Vercel giriş noktası |
-| `server.js` | Yerel çalıştırma |
-| `lib/store/` | Depolama: `remote.js` (Emlak-Veritabani, adres `index.js` içinde) · `file.js` (yerel JSON) |
-| `lib/brand.js` | Marka değişkenleri |
-| `lib/session.js` | İmzalı, durumsuz yönetici oturumu |
-| `lib/defaults.js` | Yeni sitenin ilk içeriği |
-| `views/` | Site ve panel HTML şablonları |
-| `public/` | CSS/JS ve örnek görseller (Vercel CDN'den sunulur) |
-| `vercel.json` | Yönlendirme, bölge (fra1), önbellek başlıkları |
+| `src/app/(site)/` | Ziyaretçi sayfaları (anasayfa, ilanlar, ilan detayı, kurumsal, blog, değerleme, iletişim) |
+| `src/app/yonetici/` | Yönetici paneli sayfaları |
+| `src/app/api/` | API uçları: herkese açık (`public`, `messages`, `preview`) ve yönetici (`admin/*`) |
+| `src/components/site/` | Sitenin bileşenleri (üst/alt bölüm, ilan kartı, galeri, formlar…) |
+| `src/components/admin/` | Panelin bileşenleri: iskelet, giriş, form düzenleyici (`editor/`), ekranlar (`screens/`) |
+| `src/server/` | Yalnız sunucuda çalışan kod: veri katmanı (`db`, `store/`), marka, oturum, yedek, medya |
+| `src/shared/` | Site, panel ve sunucunun ortak yardımcıları (biçimlendirme, görsel boyutları, tema, bağlantılar) |
+| `src/client/` | Yalnız tarayıcıda çalışan yardımcılar (görsel sıkıştırma/yükleme, form, önceden indirme) |
+| `src/content/defaults.ts` | Yeni sitenin ilk içeriği |
+| `src/types/` | Veri tipleri |
+| `src/styles/` | Site ve panel CSS'i |
+| `public/` | Service worker ve örnek görseller (Vercel CDN'den sunulur) |
 
 ## Bilinen sınırlar
 
