@@ -113,13 +113,14 @@ const publicSettings = db => brand.expand(Object.assign({}, db.settings, { theme
 function headTags(db, extraTitle) {
   const s = publicSettings(db), t = s.theme, { css, font } = themeCss(t);
   const fam = encodeURIComponent(font).replace(/%20/g, '+');
-  const media = originOf(store.meta.publicBase);
+  // Görsel depolarının kökenleri (R2 + eski görseller için Supabase): bağlantı önceden açılır
+  const media = [...new Set([store.meta.publicBase, ...(store.meta.mediaBases || [])].map(originOf).filter(Boolean))];
   return [
     `<title>${escHtml(extraTitle || s.seo?.title || s.siteName)}</title>`,
     `<meta name="description" content="${escHtml(s.seo?.description || '')}">`,
     `<meta name="theme-color" content="${escHtml(t.band)}">`,
     s.favicon && safeUrl(s.favicon) ? `<link rel="icon" href="${escHtml(s.favicon)}">` : '',
-    media ? `<link rel="preconnect" href="${escHtml(media)}"><link rel="dns-prefetch" href="${escHtml(media)}">` : '',
+    ...media.map(o => `<link rel="preconnect" href="${escHtml(o)}"><link rel="dns-prefetch" href="${escHtml(o)}">`),
     `<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>`,
     `<link href="https://fonts.googleapis.com/css2?family=${fam}:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">`,
     `<style id="themeVars">${css}</style>`
@@ -199,6 +200,8 @@ app.use((req, res, next) => { res.set('X-Content-Type-Options', 'nosniff'); res.
 app.use('/assets', express.static(path.join(ROOT, 'public', 'assets'), { maxAge: '1h' }));
 app.use('/admin-assets', express.static(path.join(ROOT, 'public', 'admin-assets'), { maxAge: 0 }));
 app.use('/uploads', express.static(path.join(ROOT, 'public', 'uploads'), { maxAge: '7d', dotfiles: 'deny' }));
+// Ziyaretçi önbelleği (service worker). Vercel'de CDN sunar; her açılışta yeniden doğrulanır
+app.get('/sw.js', (req, res) => res.set({ 'Cache-Control': 'no-cache', 'Content-Type': 'text/javascript; charset=utf-8' }).sendFile('sw.js', { root: path.join(ROOT, 'public') }));
 // Vercel'in kendi yolları (ör. Analytics kapalıyken /_vercel/insights/script.js) siteye düşerse HTML değil 404 dönsün
 app.use('/_vercel', (req, res) => res.status(404).type('text/plain').send('Bulunamadı'));
 
@@ -331,7 +334,7 @@ app.get('/api/admin/data', wrap(async (req, res) => {
   out.settings = Object.assign({}, db.settings, { theme: themeOf(db.settings) });
   out.defaults = { theme: DEFAULTS.theme };
   out.email = db.admin.email;
-  out.env = { uploadMode: uploadMode(), storage: store.kind, demo: DEMO, tokens: brand.TOKENS };
+  out.env = { uploadMode: uploadMode(), storage: store.kind, demo: DEMO, tokens: brand.TOKENS, mediaBase: store.meta.publicBase || '' };
   res.json(out);
 }));
 
@@ -447,7 +450,8 @@ app.post('/api/admin/upload/sign', wrap(async (req, res) => {
   if (uploadMode() !== 'direct') return res.status(400).json({ error: 'Bu kurulumda doğrudan yükleme kapalı.' });
   const files = Array.isArray(req.body?.files) ? req.body.files.slice(0, 40) : [];
   if (!files.length) return res.status(400).json({ error: 'Yüklenecek dosya yok.' });
-  res.json({ ok: true, items: await store.media.sign(files.map(f => ({ name: String(f.name || ''), type: String(f.type || ''), size: +f.size || 0 }))) });
+  const caps = Array.isArray(req.body?.caps) ? req.body.caps.map(String).slice(0, 5) : [];
+  res.json({ ok: true, items: await store.media.sign(files.map(f => ({ name: String(f.name || ''), type: String(f.type || ''), size: +f.size || 0 })), caps) });
 }));
 app.post('/api/admin/upload', (req, res, next) => {
   if (uploadMode() !== 'local' || store.readOnly) return res.status(400).json({ error: 'Bu kurulumda görseller doğrudan depoya yüklenir.' });

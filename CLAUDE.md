@@ -176,9 +176,12 @@ Son: bilinmeyen `/api/*` → 404 JSON; diğer her yol → `/`'e yönlendirme. Ha
 ## 9. Görseller
 
 - `uploadMode()`: DEMO ya da file → `local`; remote → `direct`.
-- **direct:** panel → `POST /api/admin/upload/sign` → veri API'si `createSignedUploadUrl` döner → **tarayıcı** dosyayı doğrudan Supabase Storage'a PUT eder (FormData, `cacheControl=31536000`, `x-upsert:false`), aynı anda en fazla 4. Herkese açık adres: `${SUPABASE_URL}/storage/v1/object/public/media/<site_id>/<yyyy-mm>/<ad>-<rastgele>~<boyut>.webp`.
+- **direct:** panel → `POST /api/admin/upload/sign { files, caps: ['put'] }` → veri API'si imzalı adres döner → **tarayıcı** dosyayı doğrudan depoya yükler, aynı anda en fazla 4. İki depo var (seçimi veri API'si yapar, bkz. Emlak-Veritabani `src/media.js`):
+  - **Cloudflare R2** (veri API'sinde `R2_*` tanımlıysa; indirme trafiği ücretsiz): öğe `{ uploadUrl, method: 'PUT', headers }` gelir; panel ham dosyayı `headers`'taki başlıklarla **aynen** PUT eder (`content-type` ve `cache-control` imzaya dahildir, değiştirilirse R2 reddeder). Adres: `${R2_PUBLIC_URL}/<site_id>/<yyyy-mm>/<ad>-<rastgele>~<boyut>.webp`.
+  - **Supabase Storage** (R2 yoksa ya da istek `caps: ['put']` bildirmiyorsa: eski site sürümleri bozulmasın diye): FormData PUT, `cacheControl=31536000`, `x-upsert:false`. Adres: `${SUPABASE_URL}/storage/v1/object/public/media/<site_id>/…`.
+- `store.meta.publicBase` = yeni yüklemelerin deposu, `store.meta.mediaBases` = görsel bulunabilecek tüm depolar. Panel `DATA.env.mediaBase` ile birincil depo dışındaki görselleri tanır.
 - Görseller **hiçbir sunucu fonksiyonundan geçmez.** "15 site aynı anda, görseller anında" vaadi buna dayanır; görseli sunucu üzerinden proxy'leyen bir şey yazmayın.
-- `headTags` Storage kökenine `preconnect`/`dns-prefetch` ekler. Site `img()` yardımcısı `decoding="async"`, ilk görsellerde `fetchpriority="high"`, diğerlerinde `loading="lazy"` kullanır.
+- `headTags` her görsel deposu kökenine `preconnect`/`dns-prefetch` ekler. Site `img()` yardımcısı `decoding="async"`, ilk görsellerde `fetchpriority="high"`, diğerlerinde `loading="lazy"` kullanır.
 
 ### Sıkıştırma ve boyut sürümleri (CDN çıkışı/depo tasarrufu: Supabase ücretsiz planda çıkış 5 GB/ay)
 - **Panel (`admin.js` → `optimize()`)** her fotoğrafı yüklemeden önce tarayıcıda 3 dosyaya çevirir: uzun kenar **1920 / 1024 / 512** px, **WebP** (tarayıcı WebP üretemiyorsa JPEG; saydam PNG → PNG). Kalite önce 0.82; bütçe (`IMG_BUDGET`: 380 / 150 / 55 KB) aşılırsa 0.77 → **0.72'nin altına inilmez** (çamurlaşmasın). Kademeli yarılama ile küçültme, küçük boyutlarda hafif keskinleştirme; EXIF (GPS dahil) silinir. GIF/ICO ve çözülemeyen dosyalar olduğu gibi gider. Demo'da tek 1024 dosya.
@@ -187,6 +190,7 @@ Son: bilinmeyen `/api/*` → 404 JSON; diğer her yol → `/`'e yönlendirme. Ha
 - **Site (`site.js` → `img(src, alt, lazy, kind)`)** `srcset` kurar: `card` (512/1024, telefonda 1920 inmez), `full` (galeri/kapak 1024/1920), `thumb` (yalnız 512). Arka planlar `bgVars()` ile `--bg` (1920) / `--bg-s` (≤ 959 px: 1024). Anasayfa slaytlarında yalnız ilk görsel açılışta iner, sonrakiler sırası gelince (`data-bg`). Logo, danışman fotoğrafı ve panel önizlemeleri (`small()`) 512 kullanır. Boyut sürümü olmayan eski adresler olduğu gibi çalışır.
 - **Medya listesi** (`GET /api/admin/media`) boyutları tek kayıtta toplar (`url` = 1920, `thumb` = 512, `size` = toplam, `variants`); `DELETE` bütün boyutları siler. `/uploads/seed/` listede gösterilmez.
 - **Eski görseller:** Medya sayfasındaki "N eski görseli optimize et" düğmesi (`optimizeOld()`) sürümü olmayan her görseli indirir, sıkıştırıp yükler, `POST /api/admin/media/replace { map: {eski: yeni} }` ile bütün belgelerde adresi değiştirir (yeni adres `VAR_URL_RE`'ye ve `safeUrl`'e uymalı), sonra eskisini siler. 6'şarlı partiler; yarıda kalırsa biten partiler kalıcı.
+- **Yeni depoya taşıma:** Medya sayfasındaki "N görseli yeni depoya taşı" düğmesi (`moveOld()`) birincil depo dışında duran (ör. R2'ye geçmeden önce Supabase'e yüklenmiş), boyut sürümlü görselleri **yeniden sıkıştırmadan** indirir, yeni depoya yükler, `media/replace` ile adresleri değiştirir, eskilerini siler. Aynı 6'şarlı parti mantığı.
 - **Örnek görseller** `public/uploads/seed/<ad>~{1920,1024,512}.webp` olarak repodadır (eski `.jpg`'ler de durur). `loadDb` eski `/uploads/seed/<ad>.jpg` adreslerini bir kez `~1920.webp`'ye çevirip yazar. Yeni örnek görsel eklerseniz üç WebP sürümünü de ekleyin.
 
 ---
@@ -198,6 +202,16 @@ Son: bilinmeyen `/api/*` → 404 JSON; diğer her yol → `/`'e yönlendirme. Ha
 - Hash yönlendirme: `#/`, `#/kurumsal`, `#/ilanlar?d=&t=&p=…`, `#/ilan/<id>`, `#/sektorden[/<slug>]`, `#/degerleme`, `#/iletisim`. Her sayfa `PAGES.x = (q, param) => html` + isteğe bağlı `PAGES.x.init`.
 - Yardımcılar: `esc`, `inl` (`**kalın**` + satır sonu), `md` (mini markdown: `##`, `-`, `1.`, paragraf), `tpl` (`{yil}` gibi istemci yer tutucuları), `fmt` (tr-TR sayı), `norm` (Türkçe arama normalizasyonu), `ic(name)` (sprite ikonu).
 - Header, mobil menü ve footer betiğin başında bir kez çizilir; logo için `logoHtml(inv)`, ad için `ST.siteName`, görsel için `img(src, alt, lazy)` kullanın.
+
+### Ziyaretçi önbelleği ve önceden indirme (`public/sw.js` + `site.js`)
+- **Service worker** (`/sw.js`, kapsam `/`; Vercel'de CDN sunar, yerelde `app.js` route'u; her açılışta yeniden doğrulanır):
+  - Sayfa (`/`, sorgusuz): **önce önbellek**, arkada güncel HTML çekilir; metin farklıysa önbellek yenilenir ve sayfaya `site-updated` mesajı gider. Kurulumda `/` önbelleğe alınır (ikinci ziyaret anında açılır). Karşılaştırılacak eski metin yanıt verilmeden ÖNCE okunur (verilen yanıtın gövdesi bir daha okunamaz; geçmişte güncellemeyi sessizce bozdu).
+  - `/assets/*?v=`: önce önbellek; aynı dosyanın eski sürümleri silinir. Görseller (`destination=image`, sorgusuz): önce önbellek, başka kökenliler **CORS ile** istenir (opak yanıt Chrome'da ~7 MB yer sayar), en fazla 400 görsel. Google Fonts: önce önbellek.
+  - **Dokunulmayanlar:** `/api/*`, `/yonetici`, `/admin-assets/*`, `?v=` önizlemesi, GET dışı istekler.
+  - Acil durum: `KILL = true` + `VERSION` artır → bütün ziyaretçilerde kendini kaldırır. Önbellek yapısı değişirse `VERSION`'ı artırın (eski önbellekler silinir).
+- **site.js** `site-updated` gelince: ziyaretçi henüz dokunmadıysa (ilk 6 sn) `location.reload()` (önbellek güncel, anlık), dokunduysa bir sonraki hash geçişinde yeniler (`siteStale`).
+- **Önceden indirme** `prefetch([[src, kind]])`: `pick()` tarayıcının srcset ile seçeceği boyutu hesaplar (`SLOT` = `IMG_KIND.sizes` ile aynı olmalı; birini değiştirirseniz ötekini de). Tetikler: `#/…` bağlantısına gelme/dokunma/odak (`prefetchHref`: ilan → ilk 2 galeri + 6 küçük, yazı → kapak, ilanlar → ilk 4 kart), ekrana giren ilan kartı (`pfIo` → galeri kapağı), galeride sıradaki 2 + önceki fotoğraf. SW varsa ona `postMessage`, yoksa `Image()`. `saveData` ve 2G'de kapalı.
+- Gömülü önizleme tarayıcıları (ör. Claude masaüstü paneli) service worker'ı desteklemeyebilir; test için gerçek Chrome kullanın (görünmez Chrome + CDP).
 
 ### Analitik (Vercel Web Analytics)
 - Sunucu (`app.js` → `ANALYTICS_TAG`) **yalnızca Vercel'de** ve yönetici "Siteyi Gör" önizlemesi değilse site `<head>`'ine `window.va` kuyruğu + betik basar. Panel sayfasına basılmaz. `VERCEL_ANALYTICS=0` kapatır.

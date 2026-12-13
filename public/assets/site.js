@@ -55,6 +55,40 @@ const img = (src, alt = '', lazy = true, kind = 'card') => {
 };
 /* Arka plan görseli: masaüstünde 1920, ≤ 959 px ekranda 1024 (CSS: --bg / --bg-s) */
 const bgVars = u => u ? `--bg:url(${JSON.stringify(vimg(u, 1920))});--bg-s:url(${JSON.stringify(vimg(u, 1024))})` : '';
+
+/* ================= ÖNCEDEN İNDİRME =================
+   Ziyaretçinin bir sonraki adımda göreceği görseller boşta iken indirilir: ilan kartının
+   üstüne gelince / dokununca galerinin ilk görselleri, ekrana giren kartların kapak görseli,
+   galeride sıradaki fotoğraflar. Tarayıcının srcset ile seçeceği boyut hesaplanır (gereksiz
+   büyük dosya inmez). Service worker varsa ona bırakılır (önbelleğe yazar), yoksa Image().
+   Veri tasarrufu modunda ve 2G'de kapalı. */
+const SLOT = {
+  card: w => w <= 639 ? w * .92 : w <= 959 ? w * .46 : w <= 1280 ? w * .31 : 300,
+  full: w => w <= 600 ? 340 : w <= 959 ? w : 720,
+  thumb: () => 512
+};
+const pick = (src, kind = 'card') => {
+  if (!VAR_RE.test(src || '')) return src;
+  const K = IMG_KIND[kind] || IMG_KIND.card, need = (SLOT[kind] || SLOT.card)(innerWidth) * Math.min(devicePixelRatio || 1, 3);
+  return vimg(src, K.set.find(w => w >= need) || K.set[K.set.length - 1]);
+};
+const PF = new Set(), pfQueue = [];
+const conn = navigator.connection || {};
+const PF_OK = !conn.saveData && !/(^|-)2g$/.test(conn.effectiveType || '');
+const idle = window.requestIdleCallback || (f => setTimeout(f, 200));
+let pfTimer = 0;
+function prefetch(list) {
+  if (!PF_OK) return;
+  for (const [src, kind] of list) { const u = src && pick(src, kind); if (u && !PF.has(u)) { PF.add(u); pfQueue.push(u); } }
+  if (!pfQueue.length || pfTimer) return;
+  pfTimer = idle(() => {
+    pfTimer = 0;
+    const urls = pfQueue.splice(0, 24), sw = navigator.serviceWorker && navigator.serviceWorker.controller;
+    if (sw) sw.postMessage({ type: 'prefetch', urls });
+    else urls.forEach(u => { const i = new Image(); i.decoding = 'async'; i.src = u; });
+    if (pfQueue.length) prefetch([]);
+  });
+}
 const digits = s => String(s || '').replace(/\D/g, '');
 const telHref = p => { let d = digits(p); if (d.startsWith('90')) d = d.slice(2); if (d.startsWith('0')) d = d.slice(1); return d ? 'tel:+90' + d : '#'; };
 const waHref = p => { let d = digits(p); if (d.startsWith('0')) d = '90' + d.slice(1); else if (d.length === 10) d = '90' + d; return 'https://wa.me/' + d; };
@@ -493,8 +527,10 @@ PAGES.ilan.init = (q, id) => {
   const track = $('#gal .gal-track'), n = (l.imgs || []).length, th = $$('#thumbs button');
   if (n < 2) return;
   let i = 0;
+  const ahead = k => prefetch([1, 2, -1].map(d => [l.imgs[(k + d + n) % n], 'full'])); // sıradaki fotoğraflar hazır beklesin
+  ahead(0);
   const go = k => {
-    i = (k + n) % n; track.style.transform = `translateX(${-i * 100}%)`;
+    i = (k + n) % n; track.style.transform = `translateX(${-i * 100}%)`; ahead(i);
     th.forEach((b, j) => b.classList.toggle('on', j === i));
     const b = th[i], s = b && b.parentElement; s && s.scrollTo({ left: b.offsetLeft - s.clientWidth / 2 + b.clientWidth / 2, behavior: 'smooth' });
   };
@@ -754,6 +790,7 @@ function route() {
   const p = name === 'sektorden' && parts[1] && POSTS.find(x => x.slug === parts[1]);
   document.title = name === 'home' ? (ST.seo?.title || ST.siteName) : `${l ? l.title : p ? p.title : TITLES[name]} | ${ST.siteName}`;
   $$('.rv').forEach(el => { if (!el.classList.contains('in')) io.observe(el); });
+  $$('a.card[href^="#/ilan/"]').forEach(a => pfIo.observe(a));
   scrollTo({ top: 0, behavior: 'auto' });
   pageview(name, parts[1], q);
 }
@@ -784,6 +821,45 @@ document.addEventListener('click', e => {
   if (/^tel:/i.test(h)) track('Telefon Tıklandı', { sayfa: pageName() });
   else if (/^https:\/\/(wa\.me|api\.whatsapp\.com)\//i.test(h)) track('WhatsApp Tıklandı', { sayfa: pageName() });
 });
-addEventListener('hashchange', route);
+/* ================= ÖNCEDEN İNDİRME TETİKLERİ ================= */
+const listingImgs = l => l ? [[(l.imgs || [])[0], 'full'], [(l.imgs || [])[1], 'full'], ...(l.imgs || []).slice(0, 6).map(s => [s, 'thumb'])] : [];
+function prefetchHref(h) {
+  const [p, qs] = String(h || '').replace(/^#/, '').split('?'), parts = p.split('/').filter(Boolean).map(x => { try { return decodeURIComponent(x); } catch { return x; } });
+  if (parts[0] === 'ilan') return prefetch(listingImgs(byId(parts[1])));
+  if (parts[0] === 'sektorden' && parts[1]) { const x = POSTS.find(y => y.slug === parts[1]); return x && prefetch([[x.img, 'full']]); }
+  if (parts[0] === 'ilanlar') {
+    const q = new URLSearchParams(qs || ''), d = q.get('d'), t = q.get('t');
+    prefetch(L.filter(l => (!d || l.d === d) && (!t || l.t === t)).sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 4).map(l => [(l.imgs || [])[0], 'card']));
+  }
+}
+const onIntent = e => { const a = e.target.closest && e.target.closest('a[href^="#/"]'); if (a) prefetchHref(a.getAttribute('href')); };
+document.addEventListener('pointerover', onIntent, { passive: true });
+document.addEventListener('touchstart', onIntent, { passive: true });
+document.addEventListener('focusin', onIntent);
+// Ekrana giren ilan kartlarının detay kapağı (kart tıklanırsa galeri hazır olsun)
+const pfIo = new IntersectionObserver(es => es.forEach(en => {
+  if (!en.isIntersecting) return;
+  pfIo.unobserve(en.target);
+  const l = byId((en.target.getAttribute('href') || '').split('/').pop());
+  l && prefetch([[(l.imgs || [])[0], 'full']]);
+}), { rootMargin: '150px' });
+
+/* ================= ZİYARETÇİ ÖNBELLEĞİ (public/sw.js) =================
+   İkinci ziyarette sayfa önbellekten anında açılır; service worker arkada güncel sürüme bakar.
+   Değişiklik varsa ("site-updated"): ziyaretçi henüz bir şeye dokunmadıysa sayfa hemen yenilenir
+   (önbellek zaten güncel, yenileme anlıktır), dokunduysa bir sonraki sayfa geçişinde yenilenir. */
+let siteStale = false, touched = false;
+const T0 = performance.now();
+['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(ev => addEventListener(ev, () => { touched = true; }, { once: true, passive: true }));
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+  navigator.serviceWorker.addEventListener('message', e => {
+    if (!e.data || e.data.type !== 'site-updated') return;
+    if (!touched && performance.now() - T0 < 6000 && !$('.modal.open')) location.reload();
+    else siteStale = true;
+  });
+  const reg = () => navigator.serviceWorker.register('/sw.js').catch(() => {});
+  document.readyState === 'complete' ? reg() : addEventListener('load', reg, { once: true });
+}
+addEventListener('hashchange', () => { if (siteStale) location.reload(); else route(); });
 route(); onScroll();
 })();

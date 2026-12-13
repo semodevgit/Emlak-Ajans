@@ -205,26 +205,65 @@ async function optimizeOld(list, step) {
   }
   return { failed, before, after };
 }
-/* Doğrudan yükleme: sunucudan imzalı adres alınır, dosya tarayıcıdan
-   doğrudan depoya (Supabase Storage) gider. Sunucu yalnızca izin verir. */
+/* Doğrudan yükleme: sunucudan imzalı adres alınır, dosya tarayıcıdan doğrudan depoya
+   (Cloudflare R2 ya da Supabase Storage) gider. Sunucu yalnızca izin verir.
+   R2: ham PUT, imzaya dahil başlıklar (tür, önbellek) aynen gönderilir. Supabase: FormData. */
 async function uploadDirect(files) {
   const MAX = 15 * 1024 * 1024;
   const big = files.find(f => f.size > MAX);
   if (big) throw new Error(`${big.name} 15 MB sınırını aşıyor.`);
-  const { items } = await api('POST', '/api/admin/upload/sign', { files: files.map(f => ({ name: f.name, type: f.type, size: f.size })) });
+  const { items } = await api('POST', '/api/admin/upload/sign', { files: files.map(f => ({ name: f.name, type: f.type, size: f.size })), caps: ['put'] });
   const out = new Array(files.length);
   let next = 0;
   const worker = async () => {
     while (next < files.length) {
-      const i = next++, it = items[i], fd = new FormData();
-      fd.append('cacheControl', '31536000'); fd.append('', files[i]);
-      const r = await fetch(it.uploadUrl, { method: 'PUT', body: fd, headers: { 'x-upsert': 'false' } });
+      const i = next++, it = items[i];
+      let r;
+      if (it.method === 'PUT' && it.headers) r = await fetch(it.uploadUrl, { method: 'PUT', body: files[i], headers: it.headers });
+      else {
+        const fd = new FormData(); fd.append('cacheControl', '31536000'); fd.append('', files[i]);
+        r = await fetch(it.uploadUrl, { method: 'PUT', body: fd, headers: { 'x-upsert': 'false' } });
+      }
       if (!r.ok) throw new Error(`${files[i].name} yüklenemedi (${r.status}).`);
       out[i] = it.url;
     }
   };
   await Promise.all(Array.from({ length: Math.min(4, files.length) }, worker)); // aynı anda en fazla 4 dosya
   return out;
+}
+/* Görselleri yeni depoya taşıma (ör. Supabase → Cloudflare R2): boyut sürümleri olduğu gibi
+   (yeniden sıkıştırmadan) indirilip yeni depoya yüklenir, içerikteki adresler değiştirilir
+   (/media/replace), sonra eskileri silinir. 6'şarlı partiler; yarıda kalırsa biten partiler kalıcı. */
+async function moveOld(list, step) {
+  let done = 0, failed = 0, moved = 0;
+  const used = new Set();
+  for (let i = 0; i < list.length; i += 6) {
+    const batch = list.slice(i, i + 6), groups = [], olds = [];
+    for (const x of batch) {
+      try {
+        const m = x.url.match(/^(.+)~(1920|1024|512)\.(webp|jpe?g|png)$/i);
+        if (!m) throw new Error();
+        const name = decodeURIComponent(m[1].split('/').pop()).replace(/-[a-z0-9]{10,}$/i, ''), base = fileBase(name, used);
+        const g = [];
+        for (const s of [1920, 1024, 512]) {
+          const r = await fetch(`${m[1]}~${s}.${m[3]}`, { cache: 'no-store' });
+          if (!r.ok) { if (s === 1920) throw new Error(); continue; } // küçük boyutu eksikse olanlar taşınır
+          const b = await r.blob();
+          g.push(new File([b], `${base}~${s}.${m[3].toLowerCase()}`, { type: b.type || 'image/webp' }));
+        }
+        groups.push(g); olds.push(x);
+      } catch { failed++; }
+    }
+    if (groups.length) {
+      const urls = await sendGroups(groups), map = {};
+      groups.forEach((g, j) => { if (urls[j]) { map[olds[j].url] = urls[j]; moved++; } });
+      const r = await api('POST', '/api/admin/media/replace', { map });
+      for (const n of r.changed || []) if (r[n]) DATA[n] = r[n];
+      for (const u of Object.keys(map)) await api('DELETE', '/api/admin/media?url=' + encodeURIComponent(u)).catch(() => {});
+    }
+    done += batch.length; step(done);
+  }
+  return { failed, moved };
 }
 function chooseFiles(multiple) {
   return new Promise(res => {
@@ -1261,8 +1300,11 @@ ROUTES.medya = async c => {
     const list = files.filter(x => (f === 'all' || (f === 'unused' ? !x.used : x.used)) && (!q || x.url.toLowerCase().includes(q.toLowerCase())));
     const total = files.reduce((a, x) => a + x.size, 0);
     const old = DATA.env?.demo ? [] : files.filter(x => !x.variants && /\.(jpe?g|png|webp|avif|bmp)$/i.test(x.url));
+    // Birincil depo dışında (ör. R2'ye geçmeden önce Supabase'e yüklenmiş) duran, boyut sürümlü görseller
+    const mb = DATA.env?.mediaBase || '';
+    const away = DATA.env?.demo || !mb || DATA.env?.uploadMode !== 'direct' ? [] : files.filter(x => x.variants && /^https?:/.test(x.url) && !x.url.startsWith(mb + '/'));
     c.innerHTML = `
-    <div class="page-intro"><p>${DATA.env?.storage === 'remote' ? 'Bu siteye ait, bulut depoda (CDN) duran tüm görseller.' : 'Sunucuda <code>public/uploads</code> klasöründe duran tüm görseller.'} ${files.length} görsel · ${kb(total)}<br><small style="color:var(--muted)">Yüklenen fotoğraflar otomatik sıkıştırılır (WebP, 3 boyut); ziyaretçi ekranına uygun boyutu indirir.</small></p><div style="display:flex;gap:8px;flex-wrap:wrap">${old.length ? `<button class="btn btn-navy" id="mOpt" title="Eski, sıkıştırılmamış görselleri dönüştürür">${ic('image')}${old.length} eski görseli optimize et</button>` : ''}<button class="btn btn-red" id="mUp">${ic('upload')}Görsel Yükle</button></div></div>
+    <div class="page-intro"><p>${DATA.env?.storage === 'remote' ? 'Bu siteye ait, bulut depoda (CDN) duran tüm görseller.' : 'Sunucuda <code>public/uploads</code> klasöründe duran tüm görseller.'} ${files.length} görsel · ${kb(total)}<br><small style="color:var(--muted)">Yüklenen fotoğraflar otomatik sıkıştırılır (WebP, 3 boyut); ziyaretçi ekranına uygun boyutu indirir.</small></p><div style="display:flex;gap:8px;flex-wrap:wrap">${old.length ? `<button class="btn btn-navy" id="mOpt" title="Eski, sıkıştırılmamış görselleri dönüştürür">${ic('image')}${old.length} eski görseli optimize et</button>` : ''}${away.length ? `<button class="btn btn-navy" id="mMove" title="Eski depodaki görselleri yeni (ücretsiz trafikli) depoya taşır">${ic('upload')}${away.length} görseli yeni depoya taşı</button>` : ''}<button class="btn btn-red" id="mUp">${ic('upload')}Görsel Yükle</button></div></div>
     <div class="drop" id="mDrop">${ic('upload')}<div><b>Görselleri buraya sürükleyip bırakın</b><br><small>JPG, PNG, WEBP, GIF, AVIF · en fazla 15 MB</small></div></div>
     <div class="chips">
       <button class="chip${f === 'all' ? ' on' : ''}" data-f="all">Tümü <span class="n">${files.length}</span></button>
@@ -1282,6 +1324,17 @@ ROUTES.medya = async c => {
       try {
         const r = await optimizeOld(old, n => { ob.lastChild.textContent = ` ${n} / ${old.length}`; });
         toast(`Bitti · ${kb(r.before)} → ${kb(r.after)}${r.failed ? ` · ${r.failed} görsel dönüştürülemedi` : ''}`, !!r.failed && !r.before);
+      } catch (e) { toast(e.message, true); }
+      await load();
+    };
+    const mv = $('#mMove');
+    if (mv) mv.onclick = async () => {
+      const sz = away.reduce((a, x) => a + x.size, 0);
+      if (!await ask(`<b>${away.length} görsel (${kb(sz)})</b> yeni görsel deposuna taşınacak. Görseller yeniden sıkıştırılmaz, olduğu gibi taşınır; sitedeki bütün adresleri kendiliğinden güncellenir, eski depodaki kopyaları silinir.<br><br>İşlem bu tarayıcıda yapılır; bitene kadar bu sekmeyi kapatmayın.`, { ok: 'Taşı', danger: false, title: 'Görselleri yeni depoya taşı' })) return;
+      mv.disabled = true; mv.classList.add('loading');
+      try {
+        const r = await moveOld(away, n => { mv.lastChild.textContent = ` ${n} / ${away.length}`; });
+        toast(`Bitti · ${r.moved} görsel taşındı${r.failed ? ` · ${r.failed} görsel taşınamadı` : ''}`, !!r.failed && !r.moved);
       } catch (e) { toast(e.message, true); }
       await load();
     };

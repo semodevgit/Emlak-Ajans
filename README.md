@@ -5,14 +5,15 @@ Emlak ofisleri için site ve yönetici paneli. Tek kod tabanından her müşteri
 ```
  Ziyaretçi ──▶ müşteri-a.vercel.app ─┐                     ┌─▶ Supabase Postgres  (site_id ile ayrılmış)
  Ziyaretçi ──▶ müşteri-b.vercel.app ─┼─▶ Emlak-Veritabani ─┤
- Ziyaretçi ──▶ müşteri-c.vercel.app ─┘   (proje → site)    └─▶ Supabase Storage   (media/<site_id>/…)
+ Ziyaretçi ──▶ müşteri-c.vercel.app ─┘   (proje → site)    └─▶ Cloudflare R2 (görseller, media/<site_id>/…)
         │                                                              ▲
         └────────────── görseller doğrudan CDN'den ────────────────────┘
 ```
 
 - **Sıfır ayar:** Veritabanı adresi koda gömülüdür. Site, Vercel'in her projeye otomatik verdiği imzalı kimlikle (OIDC) veritabanına bağlanır. İlk açılışta veritabanında kendine ait siteyi kendisi açar. Anahtar üretmek, komut çalıştırmak gerekmez.
 - **Yalıtım:** Her Vercel projesi ayrı bir sitedir. API, site kimliğini istekten değil Vercel'in imzalı kimliğinden çözer. Yalnızca sizin Vercel hesabınızdaki projeler kabul edilir. Bir site başka bir sitenin verisine, mesajına ya da görseline erişemez.
-- **Görseller:** Panel her fotoğrafı yüklemeden önce tarayıcıda sıkıştırır (WebP, 1920 / 1024 / 512 px üç boyut; 5–6 MB'lık telefon fotoğrafı ≈ 250 / 90 / 25 KB) ve **doğrudan** Supabase Storage'a yükler (imzalı adresle). Site her yerde ekrana yeten en küçük boyutu indirir; telefonda büyük boyut hiç inmez. Eski, sıkıştırılmamış görseller için Medya sayfasında **"eski görselleri optimize et"** düğmesi vardır: tek tıkla dönüştürür, sitedeki adresleri günceller, eski büyük dosyaları siler. Ziyaretçi de görseli doğrudan CDN'den alır (1 yıl önbellek). Görseller hiçbir sunucu fonksiyonunun içinden geçmez; 15 site aynı anda çalışsa da görseller hiçbir sunucuyu beklemez.
+- **Görseller:** Panel her fotoğrafı yüklemeden önce tarayıcıda sıkıştırır (WebP, 1920 / 1024 / 512 px üç boyut; 5–6 MB'lık telefon fotoğrafı ≈ 250 / 90 / 25 KB) ve **doğrudan** görsel deposuna yükler (imzalı adresle): Cloudflare R2 (indirme trafiği ücretsiz), R2 kurulmadıysa Supabase Storage. Site her yerde ekrana yeten en küçük boyutu indirir; telefonda büyük boyut hiç inmez. Eski, sıkıştırılmamış görseller için Medya sayfasında **"eski görselleri optimize et"**, R2'ye geçmeden önce Supabase'e yüklenmiş görseller için **"görselleri yeni depoya taşı"** düğmesi vardır: tek tıkla taşır, sitedeki adresleri günceller, eski dosyaları siler. Ziyaretçi de görseli doğrudan CDN'den alır (1 yıl önbellek). Görseller hiçbir sunucu fonksiyonunun içinden geçmez; 15 site aynı anda çalışsa da görseller hiçbir sunucuyu beklemez.
+- **Anında açılış:** Siteye ikinci kez gelen ziyaretçi sayfayı tarayıcı önbelleğinden (service worker) ağı beklemeden görür; güncel sürüm arkada kontrol edilir, değişiklik varsa sayfa kendiliğinden yenilenir. Görseller bir kez iner, yalnızca yeni görseller indirilir. Ziyaretçinin sıradaki adımda göreceği görseller (üstüne gelinen ilanın galerisi, galerideki sıradaki fotoğraf) boşta iken önceden indirilir.
 - **Hız:** Sayfa verisi sunucuda kısa süre (5 sn) önbelleğe alınır, Vercel CDN'i de 10 sn saklar. Sitede yapılan değişiklik ziyaretçilere en geç ~15 saniyede yansır. Panelden "Siteyi Gör" ile açınca değişiklik hemen görünür.
 
 ## Yerelde çalıştırma
