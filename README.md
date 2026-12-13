@@ -40,6 +40,15 @@ Site ilk açılışta veritabanında kendine ait kaydı açar ve varsayılan iç
 
 **Şifre:** Müşteri şifresini panelden değiştirebilir. Müşteri şifresini unutursa Vercel'de `ADMIN_EMAIL` / `ADMIN_PASSWORD` değerlerini değiştirip *Redeploy* yapın. Giriş bilgileri yeni değerlere döner, site içeriğine dokunulmaz.
 
+### Ziyaretçi istatistikleri (Vercel Web Analytics)
+
+Sitede Vercel Web Analytics kodu hazırdır. Her müşteri projesinde bir kez Vercel'de projenin **Analytics** sekmesinden **Enable**'a basın; istatistikler bir sonraki deploy'dan itibaren toplanır. Açılmadıysa site normal çalışır, yalnızca sayım yapılmaz.
+
+- **Sayfalar** gerçek yol olarak görünür: `/ilan/1093`, `/ilanlar/satilik`, `/sektorden/<yazı>`, `/iletisim`…
+- **Olaylar** (Vercel Pro planında görünür): `Form Gönderildi` (tür: iletisim / degerleme / ilan / video), `Telefon Tıklandı`, `WhatsApp Tıklandı` (hangi sayfadan).
+- Yönetici paneli ve paneldeki "Siteyi Gör" önizlemesi sayılmaz. Çerez kullanılmaz, kişisel veri gönderilmez.
+- Kapatmak için projeye `VERCEL_ANALYTICS=0` ekleyin.
+
 ### Demo sitesi (müşteri adayları için)
 
 Sadece `DEMO=1` girip deploy edin, veritabanı gerekmez. Panel çalışır ama hiçbir değişiklik kaydedilmez. Giriş bilgileri giriş ekranında görünür.

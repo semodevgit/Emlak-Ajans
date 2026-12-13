@@ -189,6 +189,14 @@ Son: bilinmeyen `/api/*` → 404 JSON; diğer her yol → `/`'e yönlendirme. Ha
 - Yardımcılar: `esc`, `inl` (`**kalın**` + satır sonu), `md` (mini markdown: `##`, `-`, `1.`, paragraf), `tpl` (`{yil}` gibi istemci yer tutucuları), `fmt` (tr-TR sayı), `norm` (Türkçe arama normalizasyonu), `ic(name)` (sprite ikonu).
 - Header, mobil menü ve footer betiğin başında bir kez çizilir; logo için `logoHtml(inv)`, ad için `ST.siteName`, görsel için `img(src, alt, lazy)` kullanın.
 
+### Analitik (Vercel Web Analytics)
+- Sunucu (`app.js` → `ANALYTICS_TAG`) **yalnızca Vercel'de** ve yönetici "Siteyi Gör" önizlemesi değilse site `<head>`'ine `window.va` kuyruğu + betik basar. Panel sayfasına basılmaz. `VERCEL_ANALYTICS=0` kapatır.
+- Betik adresi Vercel'in verdiği `VERCEL_OBSERVABILITY_CLIENT_CONFIG` (`analytics.scriptSrc/viewEndpoint/eventEndpoint`) ya da `VERCEL_OBSERVABILITY_BASEPATH`'ten, yoksa `/_vercel/insights/script.js`. Adresler regex ile süzülür.
+- `data-disable-auto-track="1"`: Vercel betiği yalnızca `pathname` değişimini izler, hash geçişlerini saymaz. Bu yüzden görüntülemeleri `route()` sonundaki `pageview()` gönderir: `va('pageview', { route, path })` (ör. `/ilan/[id]` + `/ilan/1093`; ilanlarda durum yola girer: `/ilanlar/satilik`). Aynı yol art arda sayılmaz (filtre/sayfa değişimi). `beforeSend` adresteki `#…` kısmını atar.
+- Olaylar `track(ad, veri)`: `Form Gönderildi {tur}`, `Telefon Tıklandı {sayfa}`, `WhatsApp Tıklandı {sayfa}`. Olay verisine **kişisel veri (ad, telefon, e-posta, mesaj) koymayın**; değerler düz metin/sayı, ≤ 255 karakter.
+- Yeni sayfa eklerken `pageview()` içindeki `route` eşlemesine bakın (parametreli sayfa → `[param]` grubu).
+- Proje başına Vercel'de **Analytics → Enable** gerekir (Vercel tarafı ayar; kod açamaz). Kapalıysa betik 404 alır, site etkilenmez. Yerelde test: betik yerine `https://va.vercel-scripts.com/v1/script.debug.js` yükleyip konsoldaki `[view]`/`[event]` satırlarına bakın.
+
 ### Yönetici paneli (`public/admin-assets/admin.js`)
 - `ROUTES.<ad> = (container, param) => …`; menü `NAV` dizisinde (ilk grup "Marka").
 - Formlar **`editor(c, { intro, help, sections, get, save, after })`** ile kurulur. Alan tanımı: `{ k: 'yol.ile.anahtar', l: 'Etiket', t: text (varsayılan) | textarea | inline (`**kalın**` + satır sonu) | md | lines | select | datalist | check | number | money | date | email | link | color | icon | image | images | sep, w: 1..6 (sütun), h: 'ipucu', o: seçenekler }`. Kaydet: Ctrl+S, "Geri al", kirli durum uyarısı hazır.
@@ -234,9 +242,10 @@ npm run check        # uygulama yükleniyor mu (sözdizimi/require hataları)
 | `DATA_API_TIMEOUT_MS` | hayır | Varsayılan 10000. |
 | `SESSION_SECRET` | hayır | Boşsa admin kaydından türetilir. |
 | `CACHE_TTL_MS` | hayır | Ziyaretçi önbelleği (remote varsayılan 5000). |
+| `VERCEL_ANALYTICS` | hayır | `0` = Vercel Web Analytics betiğini basma. |
 | `PORT` | hayır | Yalnız yerel. |
 
-Vercel'in kendi verdikleri: `VERCEL`, `VERCEL_OIDC_TOKEN` (build), `VERCEL_GIT_COMMIT_SHA`, `VERCEL_DEPLOYMENT_ID`.
+Vercel'in kendi verdikleri: `VERCEL`, `VERCEL_OIDC_TOKEN` (build), `VERCEL_GIT_COMMIT_SHA`, `VERCEL_DEPLOYMENT_ID`, `VERCEL_OBSERVABILITY_CLIENT_CONFIG` / `VERCEL_OBSERVABILITY_BASEPATH` (Analytics açıksa).
 
 ---
 
@@ -246,6 +255,7 @@ Vercel'in kendi verdikleri: `VERCEL`, `VERCEL_OIDC_TOKEN` (build), `VERCEL_GIT_C
 - Vercel → Settings → Security → "Secure backend access with OIDC federation" açık olmalı (yeni projelerde varsayılan açık).
 - Ayrıntılı teslim adımları `README.md`'de. README kullanıcıya dönüktür, bu dosya geliştiriciye. Davranış değişirse **ikisini de** güncelleyin.
 - Bölge `fra1` (Türkiye'ye yakın; Supabase de Frankfurt). Değiştirmeyin.
+- Ziyaretçi istatistiği için her projede Vercel → **Analytics → Enable** (bkz. §10 Analitik).
 
 ---
 

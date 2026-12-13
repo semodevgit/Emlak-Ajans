@@ -633,6 +633,7 @@ async function send(form, payload, msg, after) {
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || 'Gönderilemedi');
     form.reset(); toast(msg || 'Mesajınız alındı.'); after && after();
+    track('Form Gönderildi', { tur: payload.type || 'iletisim' });
   } catch (err) { toast(err.message || 'Mesaj gönderilemedi, lütfen telefonla ulaşın.', true); }
   finally { b.classList.remove('loading'); }
 }
@@ -731,7 +732,35 @@ function route() {
   document.title = name === 'home' ? (ST.seo?.title || ST.siteName) : `${l ? l.title : p ? p.title : TITLES[name]} | ${ST.siteName}`;
   $$('.rv').forEach(el => { if (!el.classList.contains('in')) io.observe(el); });
   scrollTo({ top: 0, behavior: 'auto' });
+  pageview(name, parts[1], q);
 }
+
+/* ================= ANALİTİK (Vercel Web Analytics) =================
+   Betik yalnızca Vercel'de yüklenir (sunucu ekler). Hash sayfaları gerçek yol gibi raporlanır:
+   #/ilan/1001 → /ilan/1001 (grup: /ilan/[id]). Kişisel veri gönderilmez. */
+let lastView = '';
+// Raporlanan adreste hash kısmı (#/iletisim?konu=…) tekrar etmesin: yol zaten pageview ile veriliyor
+if (typeof window.va === 'function') window.va('beforeSend', ev => Object.assign({}, ev, { url: String(ev.url).split('#')[0] }));
+function pageview(name, param, q) {
+  if (typeof window.va !== 'function') return;
+  const d = name === 'ilanlar' ? q.get('d') : '';
+  const route = name === 'home' ? '/' : name === 'ilan' ? '/ilan/[id]' : name === 'sektorden' && param ? '/sektorden/[yazi]' : d ? '/ilanlar/[durum]' : '/' + name;
+  const path = name === 'home' ? '/' : '/' + [name, param || d].filter(Boolean).map(encodeURIComponent).join('/');
+  if (path === lastView) return; // filtre/sayfa değişimi yeni görüntüleme sayılmaz
+  lastView = path;
+  try { window.va('pageview', { route, path }); } catch {}
+}
+function track(name, data) {
+  if (typeof window.va !== 'function') return;
+  try { window.va('event', { name, data }); } catch {}
+}
+const pageName = () => (location.hash.replace(/^#\/?/, '').split(/[/?]/)[0] || 'anasayfa');
+document.addEventListener('click', e => {
+  const a = e.target.closest('a[href]'); if (!a) return;
+  const h = a.getAttribute('href') || '';
+  if (/^tel:/i.test(h)) track('Telefon Tıklandı', { sayfa: pageName() });
+  else if (/^https:\/\/(wa\.me|api\.whatsapp\.com)\//i.test(h)) track('WhatsApp Tıklandı', { sayfa: pageName() });
+});
 addEventListener('hashchange', route);
 route(); onScroll();
 })();

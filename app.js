@@ -129,6 +129,23 @@ function publicData(db) {
     posts: brand.expand(db.posts.filter(p => p.published !== false), map)
   };
 }
+/* Vercel Web Analytics: yalnızca Vercel'de (yerelde /_vercel yolu yok). Betik ve uç adresleri
+   Vercel'in projeye verdiği yapılandırmadan okunur; yoksa varsayılan /_vercel/insights.
+   Otomatik izleme kapalı: site hash yönlendirmeli, sayfa görüntülemeleri site.js route()'tan gönderilir. */
+const ANALYTICS_TAG = (() => {
+  if (!IS_VERCEL || process.env.VERCEL_ANALYTICS === '0') return '';
+  const env = process.env, ok = u => typeof u === 'string' && /^(\/[\w\-./]*|https:\/\/[\w\-.:/]+)$/.test(u) ? u : '';
+  let c = {};
+  for (const k of ['VERCEL_OBSERVABILITY_CLIENT_CONFIG', 'NEXT_PUBLIC_VERCEL_OBSERVABILITY_CLIENT_CONFIG', 'VITE_VERCEL_OBSERVABILITY_CLIENT_CONFIG']) {
+    if (env[k]) { try { c = JSON.parse(env[k])?.analytics || {}; } catch {} break; }
+  }
+  const base = ok(String(env.VERCEL_OBSERVABILITY_BASEPATH || env.NEXT_PUBLIC_VERCEL_OBSERVABILITY_BASEPATH || '').replace(/\/+$/, ''));
+  const src = ok(c.scriptSrc) || (base ? `${base}/insights/script.js` : '/_vercel/insights/script.js');
+  const data = { 'disable-auto-track': '1', 'view-endpoint': ok(c.viewEndpoint), 'event-endpoint': ok(c.eventEndpoint), endpoint: !c.viewEndpoint && base ? `${base}/insights` : '' };
+  const attrs = Object.entries(data).filter(([, v]) => v).map(([k, v]) => ` data-${k}="${escHtml(v)}"`).join('');
+  return `<script>window.va=window.va||function(){(window.vaq=window.vaq||[]).push(arguments)};</script>\n<script defer src="${escHtml(src)}"${attrs}></script>`;
+})();
+
 /* CSS/JS adreslerine sürüm eklenir: her deploy'da tarayıcılar yeni dosyayı hemen alır */
 const ASSET_V = (process.env.VERCEL_GIT_COMMIT_SHA || process.env.VERCEL_DEPLOYMENT_ID || Date.now().toString(36)).slice(0, 12);
 const TEMPLATES = {};
@@ -181,10 +198,12 @@ const sendSite = wrap(async (req, res) => {
   // Yönetici "Siteyi Gör" ile gelirse önbelleği atla, değişikliği hemen görsün
   const peek = req.query.v !== undefined ? await getDb({ fresh: true }) : null;
   const db = peek && isAdmin(req, peek) ? peek : await getDb();
-  res.set('Cache-Control', peek && db === peek ? 'private, no-store'
+  const preview = !!peek && db === peek;
+  res.set('Cache-Control', preview ? 'private, no-store'
     : store.kind === 'remote' ? 'public, max-age=0, s-maxage=10, stale-while-revalidate=300' : 'no-cache');
   res.type('html').send(renderPage('site', {
-    HEAD: headTags(db),
+    // Yöneticinin "Siteyi Gör" önizlemesi ziyaretçi istatistiğine sayılmaz
+    HEAD: headTags(db) + (preview ? '' : '\n' + ANALYTICS_TAG),
     DATA: `<script>window.__SITE__=${safeJson(publicData(db))}</script>`
   }));
 });
