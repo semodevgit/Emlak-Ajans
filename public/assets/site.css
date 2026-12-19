@@ -117,7 +117,7 @@ body.stuck .value-tab{transform:translateY(-110%)}
 
 /* ---------- Anasayfa hero ---------- */
 .hero-wrap{position:relative}
-.hero{position:relative;border-radius:20px;overflow:hidden;height:calc(100vh - 145px);min-height:540px;max-height:760px;background:var(--navy)}
+.hero{position:relative;border-radius:20px;overflow:hidden;height:calc(100vh - 340px);min-height:400px;max-height:600px;background:var(--navy)}
 .slide{position:absolute;inset:0;opacity:0;transition:opacity 1.2s ease}
 .slide.on{opacity:1}
 .slide-bg{position:absolute;inset:0;background-image:var(--bg);background-size:cover;background-position:center;transform:scale(1.06);transition:transform 7s ease-out}
@@ -143,7 +143,7 @@ body.stuck .value-tab{transform:translateY(-110%)}
 .secim span{writing-mode:vertical-rl;transform:rotate(180deg);white-space:nowrap}
 
 /* ---------- Anasayfa bloklar ---------- */
-.intro{margin-top:60px;display:grid;grid-template-columns:420px minmax(0,1fr);background:var(--soft);border-radius:15px}
+.intro{margin-top:30px;display:grid;grid-template-columns:420px minmax(0,1fr);background:var(--soft);border-radius:15px}
 .intro-card{background:#fff;border-radius:15px;box-shadow:var(--sh);padding:40px;display:flex;flex-direction:column;margin:-1px 0}
 .intro-card h2,.sec-t{font-size:30px;font-weight:400;color:#333;line-height:1.25}
 .intro-card p{margin:16px 0 24px;font-size:15px}
@@ -159,6 +159,7 @@ body.stuck .value-tab{transform:translateY(-110%)}
 .pages li a:hover{color:var(--red);transform:translateX(3px)}
 .pages li a .ic{color:#999;font-size:16px}
 .line-t{display:flex;align-items:center;gap:30px;font-size:30px;font-weight:400;color:#333;margin:80px 0 40px}
+.line-t.feat-t{margin:48px 0 28px}
 .line-t::before,.line-t::after{content:"";flex:1;height:1px;background:var(--line)}
 .sec-t b,.line-t b{font-weight:700}
 
@@ -494,6 +495,7 @@ img.err{visibility:hidden}
   .pages ul{grid-template-columns:minmax(0,1fr)}
   .intro-card h2,.sec-t,.line-t{font-size:24px}
   .line-t{margin:50px 0 26px;gap:16px}
+  .line-t.feat-t{margin:32px 0 20px}
   .grid{grid-template-columns:repeat(2,1fr);gap:20px}
   .dual{grid-template-columns:minmax(0,1fr);gap:40px}
   .news-slide{grid-template-columns:1fr;gap:18px}

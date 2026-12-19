@@ -1067,6 +1067,10 @@ ROUTES.anasayfa = c => {
           { k: 'icon', l: 'İkon', t: 'icon' }, { k: 'label', l: 'Yazı', t: 'inline', w: 2 }, { k: 'href', l: 'Bağlantı', t: 'link', w: 2 }] },
         { k: 'home.choiceLabel', l: 'Sol kenardaki kırmızı sekme yazısı', w: 2, h: 'Boş bırakılırsa sekme gizlenir.' }
       ] },
+      { title: 'Öne Çıkan İlanlar', icon: 'star', desc: 'Slaytın hemen altında görünür.', fields: [
+        { k: 'home.featuredTitle', l: 'Başlık', t: 'inline', w: 2 }, { k: 'home.featuredCount', l: 'Gösterilecek ilan sayısı', t: 'number', w: 2, min: 1, max: 24 },
+        { t: 'sep', l: 'Bilgi', h: 'İlan düzenleme ekranında “Öne çıkan ilanlarda göster” seçilen ilanlar önce, ardından en yeni ilanlar listelenir.' }
+      ] },
       { title: 'Tanıtım Kartı', icon: 'doc', fields: [
         { k: 'home.intro.title', l: 'Başlık', t: 'inline', w: 2 }, { k: 'home.intro.text', l: 'Metin', t: 'textarea', w: 4, rows: 3 },
         { k: 'home.intro.linkLabel', l: 'Bağlantı yazısı', w: 2 }, { k: 'home.intro.linkHref', l: 'Bağlantı adresi', t: 'link', w: 4 }
@@ -1074,10 +1078,6 @@ ROUTES.anasayfa = c => {
       { title: 'Öne Çıkan Sayfalar', icon: 'list', fields: [
         { k: 'home.pagesTitle', l: 'Başlık', t: 'inline', w: 2 }, { k: 'home.pagesButton', l: 'Buton yazısı', w: 2 }, { k: 'home.pagesButtonHref', l: 'Buton bağlantısı', t: 'link', w: 2 },
         { k: 'home.featuredPages', t: 'list', flat: true, add: 'Bağlantı ekle', f: [{ k: 'label', l: 'Yazı', w: 2, ph: 'Bağlantı yazısı' }, { k: 'href', l: 'Adres', t: 'link', w: 4, ph: '#/ilanlar?…' }] }
-      ] },
-      { title: 'Öne Çıkan İlanlar', icon: 'star', fields: [
-        { k: 'home.featuredTitle', l: 'Başlık', t: 'inline', w: 2 }, { k: 'home.featuredCount', l: 'Gösterilecek ilan sayısı', t: 'number', w: 2, min: 1, max: 24 },
-        { t: 'sep', l: 'Bilgi', h: 'İlan düzenleme ekranında “Öne çıkan ilanlarda göster” seçilen ilanlar önce, ardından en yeni ilanlar listelenir.' }
       ] },
       { title: 'Sektörden & Hizmetlerimiz', icon: 'building', fields: [
         { k: 'home.newsTitle', l: 'Sektörden başlığı', t: 'inline', w: 2 }, { k: 'home.servicesTitle', l: 'Hizmetler başlığı', t: 'inline', w: 2 },

@@ -199,6 +199,7 @@ Son: bilinmeyen `/api/*` → 404 JSON; diğer her yol → `/`'e yönlendirme. Ha
 
 ### Ziyaretçi sitesi (`public/assets/site.js`)
 - Tek IIFE. Veri: `window.__SITE__` → `ST` (settings), `C` (content), `CT` (contact).
+- Anasayfa sırası: slayt (hero) → **Öne Çıkan İlanlar** (`#featSlider`) → tanıtım kartı + öne çıkan sayfalar → Sektörden/Hizmetler. İlanlar ilk ekranda görünsün diye hero kısadır (`calc(100vh - 340px)`, 400–600 px); yönetici paneli bölüm sırası aynıdır.
 - Hash yönlendirme: `#/`, `#/kurumsal`, `#/ilanlar?d=&t=&p=…`, `#/ilan/<id>`, `#/sektorden[/<slug>]`, `#/degerleme`, `#/iletisim`. Her sayfa `PAGES.x = (q, param) => html` + isteğe bağlı `PAGES.x.init`.
 - Yardımcılar: `esc`, `inl` (`**kalın**` + satır sonu), `md` (mini markdown: `##`, `-`, `1.`, paragraf), `tpl` (`{yil}` gibi istemci yer tutucuları), `fmt` (tr-TR sayı), `norm` (Türkçe arama normalizasyonu), `ic(name)` (sprite ikonu).
 - Header, mobil menü ve footer betiğin başında bir kez çizilir; logo için `logoHtml(inv)`, ad için `ST.siteName`, görsel için `img(src, alt, lazy)` kullanın.

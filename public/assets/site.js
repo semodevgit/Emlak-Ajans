@@ -263,6 +263,10 @@ PAGES.home = () => {
   </div>
 
   <div class="wrap">
+    ${featured.length ? `<h2 class="line-t feat-t rv"><span>${inl(H.featuredTitle)}</span></h2>
+    <div class="slider" id="featSlider"><div class="s-track">${featured.map((l, i) => `<div>${card(l, i)}</div>`).join('')}</div></div>
+    <div class="s-dots" id="featDots"></div>` : ''}
+
     <section class="intro rv">
       <div class="intro-card">
         <h2>${inl(H.intro?.title)}</h2>
@@ -274,10 +278,6 @@ PAGES.home = () => {
         <ul>${(H.featuredPages || []).map(p => `<li><a href="${esc(safeHref(p.href))}"><span>${esc(p.label)}</span>${ic('right')}</a></li>`).join('')}</ul>
       </div>
     </section>
-
-    ${featured.length ? `<h2 class="line-t rv"><span>${inl(H.featuredTitle)}</span></h2>
-    <div class="slider" id="featSlider"><div class="s-track">${featured.map((l, i) => `<div>${card(l, i)}</div>`).join('')}</div></div>
-    <div class="s-dots" id="featDots"></div>` : ''}
 
     <section class="dual">
       <div class="rv">
